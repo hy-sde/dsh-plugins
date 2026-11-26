@@ -114,6 +114,7 @@ dsh-graph-projection     0.2.1-rc.5     # back-ported 2026-09-09 from fork (Maka
 dsh-internal-urls        0.2.1-rc.5     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
 dsh-llm-slots            0.2.1-rc.5     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
 dsh-logseq-graph         0.2.1-rc.5     # name verified: dsh-logseq/packages/logseq/logseq-graph
+dsh-logseq-memory-sync    0.2.2-rc.5     # new family dsh-logseq-memory-sync/packages/logseq-memory/memory-sync; two-way memory↔logseq projection (first publish pending)
 dsh-openwiki             0.2.1-rc.5     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
 dsh-orchestration-policy 0.2.1-rc.5     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
 dsh-pi-durable           0.2.1-rc.5   # PUBLISHED 2026-10-25 (earendil 1.4.0 update, release-public.sh, engine+tool)

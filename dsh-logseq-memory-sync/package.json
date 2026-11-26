@@ -1,0 +1,11 @@
+{
+  "name": "dsh-logseq-memory-sync",
+  "version": "0.2.2-rc.5",
+  "private": true,
+  "description": "Host-plane plugins that project DeepSeek Harness agent memory into Logseq DB-version graphs (db-worker RPC only, never raw sqlite).",
+  "scripts": {
+    "build": "pnpm -r --if-present run build",
+    "check": "pnpm -r --if-present run check",
+    "test": "pnpm -r --if-present run test"
+  }
+}

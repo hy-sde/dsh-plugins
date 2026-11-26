@@ -1,0 +1,25 @@
+# @hy-sde-org/dsh-logseq-memory-sync — install surface for the memory↔Logseq projection.
+#
+# This plugin is HOST-plane only: it watches `memory/change` events, reads the
+# per-project memory banks directly, and projects them into a dedicated Logseq
+# DB-version graph through the db-worker RPC (`/v1/invoke`, `/v1/events`).
+# It registers no tools and no agent-plane surface; the stock retain/recall/
+# memory_edit tools keep working unchanged because the memory backend stays
+# `local` — this plugin mirrors that store and adopts human edits back via
+# `ctx.memory.edit` (invalidation only; it never hard-forgets).
+#
+# `insert` is the stock harness patch form for rows that don't exist in the
+# deployment's composition. This patch INSERTS a new row only — it touches no
+# existing row, so
+#   `dsh plugin --profile <name> add @hy-sde-org/dsh-logseq-memory-sync`
+# never breaks boot on a stock DeepSeek Harness.
+
+- insert:
+    - id: logseq-memory-sync
+      name: '@hy-sde-org/dsh-logseq-memory-sync'
+      config:
+        logseqRoot: /Users/hui/logseq
+        graph: dsh-memory
+        daemonBundle: /Users/hui/Documents/github/3rd-party/logseq/dist/db-worker-node.js
+        daemonNodeModules: /Users/hui/Documents/github/3rd-party/logseq/node_modules
+        logseqRepo: /Users/hui/Documents/github/3rd-party/logseq

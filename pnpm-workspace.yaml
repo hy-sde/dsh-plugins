@@ -3,6 +3,7 @@ packages:
   - "dsh-av/packages/*/*"
   - "dsh-browser/packages/*/*"
   - "dsh-logseq/packages/*/*"
+  - "dsh-logseq-memory-sync/packages/*/*"
   - "dsh-git/packages/git/tool-git"
   - "dsh-web-search-public"
 
