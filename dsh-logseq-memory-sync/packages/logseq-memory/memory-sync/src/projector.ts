@@ -5,8 +5,8 @@
  * page; every block we own is recognized by its derived uuid (uuids.ts), so
  * no property reads are needed. When the tree read fails the cache is
  * "unknown" and the projector writes the FULL desired state — safe because
- * keep-uuid? insert is an idempotent upsert-merge and set-block-property is
- * idempotent, so correctness never depends on diff accuracy.
+ * keep-uuid? insert is an idempotent upsert-merge and every property update
+ * is an idempotent :transact, so correctness never depends on diff accuracy.
  *
  * Removals (bank row gone / deactivated) run only against a known cache;
  * with an unknown cache stale blocks are left in place and warned about.
@@ -177,7 +177,13 @@ export class Projector {
       this.propertiesEnsured = true
     }
 
-    const outcome = await this.applyDiff(state, desired, fullWrite, existing?.blocks.size ?? 0)
+    // Full-write re-inserts everything still desired; only cached entries
+    // absent from the bank now have their removals skipped, so warn with that
+    // count rather than the whole previous cache size.
+    const staleCount = existing === undefined
+      ? 0
+      : [...existing.blocks.keys()].filter((uuid) => !desiredUuids.has(uuid)).length
+    const outcome = await this.applyDiff(state, desired, fullWrite, staleCount)
     return { projectKey: target.projectKey, pageName, pageUuid, ...outcome, fullWrite }
   }
 
@@ -223,6 +229,14 @@ export class Projector {
   ): Promise<{ inserted: number; updated: number; propsRefreshed: number; removed: number; batches: number }> {
     const ops: unknown[] = []
     const contextOps: unknown[] = []
+    // Property updates resolve datascript entity ids through ONE :aevt
+    // :block/uuid datoms scan per sync cycle (lazily, only when a block
+    // actually needs property work).
+    let eids: Map<string, number> | null = null
+    const resolveEids = async (): Promise<Map<string, number>> => {
+      eids ??= await this.scanBlockEids()
+      return eids
+    }
     let inserted = 0
     let updated = 0
     let propsRefreshed = 0
@@ -253,12 +267,15 @@ export class Projector {
         const cached = state.blocks.get(block.uuid)
         if (!cached) {
           ops.push(insertBlockOp(block.uuid, block.title, section.uuid))
-          ops.push(...propertyOps(block))
+          ops.push(...(await this.propertyUpdateOps(block, await resolveEids())))
           blockUpserts.set(block.uuid, { uuid: block.uuid, title: block.title, updatedAt: Date.now() })
           inserted++
         } else if (cached.title !== block.title) {
-          ops.push(outlinerOp('save-block', [kwMap([['block/uuid', uu(block.uuid)], ['block/content', block.title], ['block/title', block.title]]), {}]))
-          ops.push(...propertyOps(block))
+          // Updates ride the :transact map-form: :save-block and
+          // :set-block-property both 500 on blocks that already carry
+          // :dsh.property/* value entities (real-daemon E2E).
+          ops.push(transactTitleOp(block.uuid, block.title))
+          ops.push(...(await this.propertyUpdateOps(block, await resolveEids())))
           blockUpserts.set(block.uuid, { ...cached, title: block.title, updatedAt: Date.now() })
           updated++
         } else if (
@@ -268,7 +285,7 @@ export class Projector {
           // Content converged; the bank row is newer (or block age unknown) —
           // refresh metadata only. Idempotent, and reconcile ignores saves
           // whose content matches the bank, so this cannot ping-pong.
-          ops.push(...propertyOps(block))
+          ops.push(...(await this.propertyUpdateOps(block, await resolveEids())))
           propsRefreshed++
         }
         if (block.children) {
@@ -313,14 +330,112 @@ export class Projector {
     this.recordSelfDeletes(blockRemovals)
     return { inserted, updated, propsRefreshed, removed, batches }
   }
+
+  private async invokeDatoms(args: unknown[]): Promise<unknown[][]> {
+    const result: unknown = await this.client.invoke('datoms', args)
+    return Array.isArray(result) ? (result as unknown[][]) : []
+  }
+
+  /** uuid → datascript entity id, from one :aevt :block/uuid scan. */
+  private async scanBlockEids(): Promise<Map<string, number>> {
+    const eids = new Map<string, number>()
+    for (const row of await this.invokeDatoms([kw(':aevt'), kw('block/uuid')])) {
+      const uuid = row[2]
+      if (typeof uuid === 'string') eids.set(uuid, Number(row[0]))
+    }
+    return eids
+  }
+
+  /**
+   * Property writes for a block that may ALREADY carry :dsh.property value
+   * datoms: transact each property's VALUE ENTITY (:block/title — the value
+   * entity is the child block set-block-property created). A prop with no
+   * value entity falls back to fresh-style :set-block-property ONLY when the
+   * block carries no :dsh.property value datoms at all (mixed states 500 on
+   * real daemons); equal values are skipped entirely (no no-op transacts, no
+   * updated-at churn).
+   */
+  private async propertyUpdateOps(
+    block: DesiredBlock,
+    eids: Map<string, number>,
+  ): Promise<unknown[]> {
+    const names = Object.keys(block.props)
+    if (names.length === 0) return []
+    const blockEid = eids.get(block.uuid)
+    if (blockEid === undefined) return propertyOps(block)
+    const valued = new Map<string, number>()
+    for (const row of await this.invokeDatoms([kw(':eavt'), blockEid])) {
+      const attr = row[1]
+      if (typeof attr !== 'string' || !attr.startsWith(':dsh.property/')) continue
+      if (typeof row[2] === 'number') valued.set(attr.slice(':dsh.property/'.length), row[2])
+    }
+    const ops: unknown[] = []
+    for (const [name, entry] of Object.entries(block.props)) {
+      const value = entry ?? ''
+      const valueEid = valued.get(name)
+      if (valueEid === undefined) {
+        // Mixed state (some value entities present, this one missing) 500s on
+        // real daemons, so the fresh-style fallback is only safe when the
+        // block carries no :dsh.property value datoms at all; otherwise skip
+        // like the unreadable-value-entity path.
+        if (valued.size === 0) {
+          ops.push(outlinerOp('set-block-property', [uu(block.uuid), kw(`:dsh.property/${name}`), value]))
+        } else {
+          this.warn(`property ${name} has no value entity on ${block.uuid}; skipping (block carries other value datoms)`)
+        }
+        continue
+      }
+      // One :eavt dump per value entity yields both its uuid and current
+      // title, so unchanged values skip without an RPC-side write.
+      const valueUuid = await this.valueEntityUuid(valueEid)
+      if (valueUuid === undefined) {
+        this.warn(`property value entity ${valueEid} unreadable for ${block.uuid}/${name}; skipping`)
+        continue
+      }
+      if (valueUuid.title !== value) ops.push(transactTitleOp(valueUuid.uuid, value))
+    }
+    return ops
+  }
+
+  private async valueEntityUuid(
+    valueEid: number,
+  ): Promise<{ uuid: string; title: string } | undefined> {
+    let uuid: string | undefined
+    let title: string | undefined
+    for (const row of await this.invokeDatoms([kw(':eavt'), valueEid])) {
+      const attr = row[1]
+      if (attr === ':block/uuid' && typeof row[2] === 'string') uuid = row[2]
+      if (attr === ':block/title' && typeof row[2] === 'string') title = row[2]
+    }
+    if (uuid === undefined) return undefined
+    return { uuid, title: title ?? '' }
+  }
 }
 
+/**
+ * Fresh-style property writes via :set-block-property. Only valid on blocks
+ * that carry NO :dsh.property value datoms yet — real daemons 500 with
+ * "Cannot store nil as a value" once value entities exist, so updates go
+ * through propertyUpdateOps/:transact instead.
+ */
 function propertyOps(block: DesiredBlock): unknown[] {
   const ops: unknown[] = []
   for (const [name, value] of Object.entries(block.props)) {
     ops.push(outlinerOp('set-block-property', [uu(block.uuid), kw(`:dsh.property/${name}`), value]))
   }
   return ops
+}
+
+/**
+ * :transact map-form op writing :block/title (and nothing else) on the block
+ * addressed by a [:block/uuid <uuid>] lookup ref. Works on entry blocks AND
+ * property value entities alike; the daemon bumps :block/updated-at itself.
+ */
+function transactTitleOp(uuid: string, title: string): unknown {
+  return outlinerOp(
+    'transact',
+    [[kwMap([['db/id', [kw('block/uuid'), uu(uuid)]], ['block/title', title]])], {}],
+  )
 }
 
 function propsTimestamp(block: DesiredBlock): number {
