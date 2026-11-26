@@ -3,6 +3,7 @@
  * real DaemonClient adopts the fake (server-list + /healthz) and then drives
  * the graph purely through /v1/invoke ops, exactly like the production path.
  */
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, vi } from 'vitest'
@@ -29,6 +30,19 @@ export interface FakeCall {
   argsLen: number
 }
 
+/** One datascript datom: [entity, attribute (colon-prefixed), value]. */
+export type FakeDatom = [e: number, a: string, v: unknown]
+
+/** Property value entity: the child block a real daemon hangs the value on. */
+export interface FakeValueEntity {
+  eid: number
+  uuid: string
+  title: string
+  updatedAt: number
+  parentUuid: string
+  ident: string
+}
+
 export interface FakeGraph {
   pages: Map<string, string>
   blocks: Map<string, FakeBlock>
@@ -37,6 +51,13 @@ export interface FakeGraph {
   calls: FakeCall[]
   /** When true, create-page rejects titles containing '/' (separator probe path). */
   rejectSlashPages: boolean
+  /** Datascript-style datom log backing the datoms RPC. */
+  datoms: FakeDatom[]
+  nextEid: number
+  /** uuid → entity id, for entry blocks AND property value entities. */
+  eidByUuid: Map<string, number>
+  /** Value entities created by :set-block-property, keyed by uuid. */
+  valueEntities: Map<string, FakeValueEntity>
 }
 
 export function createFakeGraph(): FakeGraph {
@@ -47,8 +68,49 @@ export function createFakeGraph(): FakeGraph {
     props: new Map(),
     calls: [],
     rejectSlashPages: false,
+    datoms: [],
+    nextEid: 100,
+    eidByUuid: new Map(),
+    valueEntities: new Map(),
   }
 }
+
+function recordBlock(graph: FakeGraph, uuid: string, title: string): number {
+  const eid = graph.nextEid++
+  graph.eidByUuid.set(uuid, eid)
+  graph.datoms.push(
+    [eid, ':block/uuid', uuid],
+    [eid, ':block/title', title],
+    [eid, ':block/updated-at', Date.now()],
+  )
+  return eid
+}
+
+function setDatom(graph: FakeGraph, eid: number, attr: string, value: unknown): void {
+  const existing = graph.datoms.find(([e, a]) => e === eid && a === attr)
+  if (existing !== undefined) existing[2] = value
+  else graph.datoms.push([eid, attr, value])
+}
+
+/** Drop every datom of a block and of the value entities parented by it. */
+function removeBlockDatoms(graph: FakeGraph, uuid: string): void {
+  const eid = graph.eidByUuid.get(uuid)
+  if (eid === undefined) return
+  graph.datoms = graph.datoms.filter(([e]) => e !== eid)
+  graph.eidByUuid.delete(uuid)
+  graph.props.delete(uuid)
+  for (const [vuuid, entity] of [...graph.valueEntities]) {
+    if (entity.parentUuid !== uuid) continue
+    graph.datoms = graph.datoms.filter(([e]) => e !== entity.eid)
+    graph.eidByUuid.delete(vuuid)
+    graph.valueEntities.delete(vuuid)
+  }
+}
+
+const REAL_VALUED_REJECTION = (eid: number): string =>
+  `Cannot store nil as a value at {:db/ident nil, :db/id #datascript/AutoTempid [${eid}], ` +
+  `:logseq.property/_created-from-property #datascript/AutoTempid [${eid + 1}]} ` +
+  '(:transact/syntax — real-daemon rejection on blocks carrying :dsh.property/* values)'
 
 /** Decoded invoke args arrive as [repo, ...args] with ':kw' string keys. */
 function plainMap(value: unknown): Record<string, unknown> {
@@ -116,16 +178,21 @@ function applyOp(graph: FakeGraph, op: unknown): unknown {
           // vanished from the tree while its datom lingered).
           existing.title = title
           existing.updatedAt = Date.now()
+          const eid = graph.eidByUuid.get(uuid)
+          if (eid !== undefined) {
+            setDatom(graph, eid, ':block/title', title)
+            setDatom(graph, eid, ':block/updated-at', existing.updatedAt)
+          }
           const newPageUuid = graph.blocks.get(parentUuid)?.pageUuid ?? parentUuid
           existing.parentUuid = graph.blocks.has(parentUuid) ? parentUuid : null
           existing.pageUuid = newPageUuid
           const roots = graph.pageRoots.get(newPageUuid) ?? []
           if (existing.parentUuid === null) {
             if (!roots.includes(uuid)) roots.push(uuid)
+            graph.pageRoots.set(newPageUuid, roots)
           } else {
             graph.pageRoots.set(newPageUuid, roots.filter((root) => root !== uuid))
           }
-          graph.pageRoots.set(newPageUuid, graph.pageRoots.get(newPageUuid) ?? [])
           continue
         }
         const pageUuid = graph.blocks.get(parentUuid)?.pageUuid ?? parentUuid
@@ -136,6 +203,7 @@ function applyOp(graph: FakeGraph, op: unknown): unknown {
           pageUuid,
           parentUuid: graph.blocks.has(parentUuid) ? parentUuid : null,
         })
+        recordBlock(graph, uuid, title)
         const roots = graph.pageRoots.get(pageUuid) ?? []
         roots.push(uuid)
         graph.pageRoots.set(pageUuid, roots)
@@ -145,10 +213,21 @@ function applyOp(graph: FakeGraph, op: unknown): unknown {
     case 'save-block': {
       const block = plainMap(args[0])
       const uuid = String(block['block/uuid'])
+      const eid = graph.eidByUuid.get(uuid)
+      if (
+        eid !== undefined &&
+        graph.datoms.some(([e, a]) => e === eid && a.startsWith(':dsh.property/'))
+      ) {
+        throw new Error(REAL_VALUED_REJECTION(eid))
+      }
       const existing = graph.blocks.get(uuid)
       if (existing) {
         existing.title = String(block['block/title'] ?? block['block/content'] ?? existing.title)
         existing.updatedAt = Date.now()
+        if (eid !== undefined) {
+          setDatom(graph, eid, ':block/title', existing.title)
+          setDatom(graph, eid, ':block/updated-at', existing.updatedAt)
+        }
       }
       return
     }
@@ -164,22 +243,98 @@ function applyOp(graph: FakeGraph, op: unknown): unknown {
         )
         for (const child of [...graph.blocks.values()].filter((b) => b.parentUuid === uuid)) {
           graph.blocks.delete(child.uuid)
+          removeBlockDatoms(graph, child.uuid)
         }
         graph.blocks.delete(uuid)
+        removeBlockDatoms(graph, uuid)
       }
       return
     }
     case 'set-block-property': {
       const uuid = String(args[0])
-      const ident = String(args[1]).replace(/^:/, '')
+      const ident = String(args[1])
       const value = args[2]
       if (typeof value !== 'string') {
         throw new Error(`fake daemon: property values must be strings (${ident})`)
       }
+      const blockEid = graph.eidByUuid.get(uuid)
+      if (blockEid === undefined) {
+        throw new Error(`Set block property failed: block or property doesn't exist (${uuid})`)
+      }
+      if (graph.datoms.some(([e, a]) => e === blockEid && a === ident)) {
+        throw new Error(REAL_VALUED_REJECTION(blockEid))
+      }
       const props = graph.props.get(uuid) ?? new Map<string, string>()
-      props.set(ident, value)
+      props.set(ident.replace(/^:/, ''), value)
       graph.props.set(uuid, props)
+      // Value-entity model (mirrors the real daemon): the value rides a CHILD
+      // block whose :block/title IS the value string.
+      const veid = graph.nextEid++
+      const vuuid = randomUUID()
+      graph.datoms.push(
+        [veid, ':block/uuid', vuuid],
+        [veid, ':block/title', value],
+        [veid, ':block/parent', blockEid],
+        [blockEid, ident, veid],
+      )
+      graph.eidByUuid.set(vuuid, veid)
+      graph.valueEntities.set(vuuid, {
+        eid: veid,
+        uuid: vuuid,
+        title: value,
+        updatedAt: Date.now(),
+        parentUuid: uuid,
+        ident,
+      })
       return
+    }
+    case 'transact': {
+      // [:transact [[txMap opts]]] — :db/id is a [:block/uuid <uuid>] lookup
+      // ref; works on entry blocks AND value entities. :block/updated-at is
+      // bumped by the daemon itself (value-entity tx bumps the parent too).
+      const txArgs = (args[0] as unknown[]) ?? []
+      const txMap = plainMap(txArgs[0])
+      const dbId = txMap['db/id']
+      const newText = txMap['block/title']
+      let uuid: string | undefined
+      if (Array.isArray(dbId) && String(dbId[0]).replace(/^:/, '') === 'block/uuid') {
+        uuid = String(dbId[1])
+      }
+      if (uuid === undefined) {
+        throw new Error('fake daemon: :transact requires a [:block/uuid <uuid>] lookup ref')
+      }
+      const valueEntity = graph.valueEntities.get(uuid)
+      if (valueEntity !== undefined) {
+        if (typeof newText === 'string') {
+          valueEntity.title = newText
+          valueEntity.updatedAt = Date.now()
+          setDatom(graph, valueEntity.eid, ':block/title', newText)
+          setDatom(graph, valueEntity.eid, ':block/updated-at', valueEntity.updatedAt)
+          const parent = graph.blocks.get(valueEntity.parentUuid)
+          if (parent !== undefined) {
+            parent.updatedAt = Date.now()
+            const parentEid = graph.eidByUuid.get(parent.uuid)
+            if (parentEid !== undefined) {
+              setDatom(graph, parentEid, ':block/updated-at', parent.updatedAt)
+            }
+          }
+        }
+        return null
+      }
+      const existing = graph.blocks.get(uuid)
+      if (existing === undefined) {
+        throw new Error(`fake daemon: :transact block not found "${uuid}"`)
+      }
+      if (typeof newText === 'string') {
+        existing.title = newText
+        existing.updatedAt = Date.now()
+        const eid = graph.eidByUuid.get(uuid)
+        if (eid !== undefined) {
+          setDatom(graph, eid, ':block/title', newText)
+          setDatom(graph, eid, ':block/updated-at', existing.updatedAt)
+        }
+      }
+      return null
     }
     case 'upsert-property': {
       // Idempotent ident creation; nothing for the fake to persist.
@@ -194,7 +349,7 @@ function applyOp(graph: FakeGraph, op: unknown): unknown {
       const key = title.toLowerCase()
       let uuid = graph.pages.get(key)
       if (!uuid) {
-        uuid = `0000010${graph.pages.size + 1}-0000-4000-8000-000000000000`
+        uuid = `${String(graph.pages.size + 1).padStart(8, '0')}-0000-4000-8000-000000000000`
         graph.pages.set(key, uuid)
         graph.pageRoots.set(uuid, [])
         pageTitles.set(uuid, title)
@@ -248,6 +403,28 @@ function invoke(graph: FakeGraph, rawMethod: string, args: JsonValue[]): unknown
       // kwMap keeps the ':result' key a transit keyword (plain-object keys
       // would have their colon stripped by encodeArgs).
       return kwMap([['result', last as JsonValue]])
+    }
+    case 'datoms': {
+      // [index & components] — ':aevt' narrows by attribute (, value);
+      // ':eavt' by [entity (, attribute)]. Rows are [e a v] triples.
+      const index = String(args[0])
+      const c0 = args[1]
+      const c1 = args[2]
+      if (index !== ':aevt' && index !== ':eavt') {
+        throw new Error(`fake daemon: unsupported datoms index "${index}"`)
+      }
+      return graph.datoms
+        .filter((row) => {
+          if (index === ':aevt') {
+            if (c0 !== undefined && String(c0) !== row[1]) return false
+            if (c1 !== undefined && row[2] !== c1) return false
+            return true
+          }
+          if (c0 !== undefined && Number(c0) !== row[0]) return false
+          if (c1 !== undefined && String(c1) !== row[1]) return false
+          return true
+        })
+        .map((row) => [row[0], row[1], row[2]])
     }
     default:
       throw new Error(`not found thread-api: :${method}`)

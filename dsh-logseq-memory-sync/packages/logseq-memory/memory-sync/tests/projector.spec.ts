@@ -26,6 +26,14 @@ function bankLine(id: string, content: string, updatedAt: number): string {
   return JSON.stringify({ id, content, source: 'retain', importance: 0.7, createdAt: updatedAt - 10, updatedAt })
 }
 
+/** Outliner ops issued after the given call count (per-sync scoping). */
+function opsSince(graph: FakeGraph, callCount: number): unknown[][] {
+  return graph.calls
+    .slice(callCount)
+    .filter((call) => call.method === 'thread-api/apply-outliner-ops')
+    .flatMap((call) => call.ops as unknown[][])
+}
+
 async function makeProjector(): Promise<{
   client: DaemonClient
   projector: Projector
@@ -118,6 +126,108 @@ describe('Projector.syncProject', () => {
       expect(outcome.updated).toBe(1)
       expect(outcome.inserted).toBe(0)
       expect(outcome.removed).toBe(0)
+    } finally {
+      await client.dispose()
+    }
+  })
+
+  // Transact migration: :save-block and :set-block-property both 500 on the
+  // real daemon once a block carries :dsh.property/* value entities, so
+  // updates must ride the :transact map-form against value entities.
+  it('updates an already-projected block via :transact without :save-block', async () => {
+    const { client, projector, memoryRoot, projectDir, graph } = await makeProjector()
+    try {
+      const first = await projector.syncProject(memoryRoot, { projectKey: PROJECT_KEY })
+      expect(first.inserted).toBe(4)
+      // Fresh-path inserts created one value entity per dsh-* property
+      // (id, importance, source, created-at, updated-at, active).
+      const entry = entryUuid(PROJECT_KEY, 'm_1')
+      expect(graph.valueEntities.size).toBe(6)
+
+      // Content + dsh-updated-at change; createdAt pinned so ONLY the
+      // updated-at value entity differs.
+      writeFileSync(
+        join(projectDir, 'bank.jsonl'),
+        JSON.stringify({ id: 'm_1', content: 'hello v2', source: 'retain', importance: 0.7, createdAt: 90, updatedAt: 200 }) + '\n',
+      )
+      const callsAfterFirst = graph.calls.length
+      const second = await projector.syncProject(memoryRoot, { projectKey: PROJECT_KEY })
+      expect(second.updated).toBe(1)
+      expect(second.inserted).toBe(0)
+
+      const ops = opsSince(graph, callsAfterFirst)
+      expect(ops.some((op) => op[0] === ':save-block')).toBe(false)
+      expect(ops.some((op) => op[0] === ':set-block-property')).toBe(false)
+      const txMaps = ops
+        .filter((op) => op[0] === ':transact')
+        .map((op) => ((op[1] as unknown[][])?.[0]?.[0] ?? {}) as Record<string, unknown>)
+      // Title transact targets the entry block; only the CHANGED property
+      // (dsh-updated-at) transacts its value entity — equal values skip.
+      expect(txMaps.length).toBe(2)
+      const titleTx = txMaps.find((map) => map[':block/title'] === 'hello v2')
+      expect(titleTx?.[':db/id']).toEqual([':block/uuid', entry])
+      const valueTx = txMaps.find((map) => map[':block/title'] !== 'hello v2')
+      const valueRef = (valueTx?.[':db/id'] as string[] | undefined)?.[1]
+      const valueEntity = valueRef !== undefined ? graph.valueEntities.get(valueRef) : undefined
+      expect(valueEntity?.ident).toBe(':dsh.property/dsh-updated-at')
+      expect(valueEntity?.parentUuid).toBe(entry)
+      expect(valueEntity?.title).toBe(valueTx?.[':block/title'])
+
+      // The fake applied both transacts (entry title + value entity title).
+      expect(graph.blocks.get(entry)?.title).toBe('hello v2')
+      const third = await projector.syncProject(memoryRoot, { projectKey: PROJECT_KEY })
+      expect(third.updated).toBe(0)
+      expect(third.propsRefreshed).toBe(0)
+    } finally {
+      await client.dispose()
+    }
+  })
+
+  it('refreshes property value entities when the bank row is newer but content is unchanged', async () => {
+    const { client, projector, memoryRoot, projectDir, graph } = await makeProjector()
+    try {
+      const first = await projector.syncProject(memoryRoot, { projectKey: PROJECT_KEY })
+      expect(first.inserted).toBe(4)
+      const entry = entryUuid(PROJECT_KEY, 'm_1')
+
+      // Force the props-refresh branch: the cache is tree-seeded every sync,
+      // so age the GRAPH-side block (as if the memory side edited the row
+      // after the last projection left the tree older than the bank).
+      const block = graph.blocks.get(entry)
+      if (block === undefined) throw new Error('entry block missing after first sync')
+      block.updatedAt = 50
+      const eid = graph.eidByUuid.get(entry)
+      if (eid !== undefined) {
+        const row = graph.datoms.find(([e, a]) => e === eid && a === ':block/updated-at')
+        if (row !== undefined) row[2] = 50
+      }
+
+      // Same content, same createdAt, newer dsh-updated-at ONLY.
+      writeFileSync(
+        join(projectDir, 'bank.jsonl'),
+        JSON.stringify({ id: 'm_1', content: 'hello', source: 'retain', importance: 0.7, createdAt: 90, updatedAt: 300 }) + '\n',
+      )
+      const callsAfterFirst = graph.calls.length
+      const second = await projector.syncProject(memoryRoot, { projectKey: PROJECT_KEY })
+      expect(second.propsRefreshed).toBe(1)
+      expect(second.updated).toBe(0)
+      expect(second.inserted).toBe(0)
+
+      const ops = opsSince(graph, callsAfterFirst)
+      expect(ops.some((op) => op[0] === ':save-block')).toBe(false)
+      expect(ops.some((op) => op[0] === ':set-block-property')).toBe(false)
+      const txMaps = ops
+        .filter((op) => op[0] === ':transact')
+        .map((op) => ((op[1] as unknown[][])?.[0]?.[0] ?? {}) as Record<string, unknown>)
+      // Exactly one value-entity transact (dsh-updated-at), no title transact.
+      expect(txMaps.length).toBe(1)
+      const valueRef = (txMaps[0]?.[':db/id'] as string[] | undefined)?.[1]
+      const valueEntity = valueRef !== undefined ? graph.valueEntities.get(valueRef) : undefined
+      expect(valueEntity?.ident).toBe(':dsh.property/dsh-updated-at')
+      expect(valueEntity?.parentUuid).toBe(entry)
+      expect(valueEntity?.title).toBe(txMaps[0]?.[':block/title'])
+      // No title transact: the entry block title stayed 'hello'.
+      expect(graph.blocks.get(entry)?.title).toBe('hello')
     } finally {
       await client.dispose()
     }

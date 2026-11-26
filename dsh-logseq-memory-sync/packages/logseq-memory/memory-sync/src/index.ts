@@ -205,8 +205,11 @@ export function apply(ctx: Context, config: LogseqMemorySyncConfig = {}): void {
     }
     inflight.add(projectKey)
     try {
-      const snapshot = readProjectSnapshot(settings.memoryRoot, projectKey)
       const outcome = await projector.syncProject(settings.memoryRoot, { projectKey })
+      // Snapshot AFTER the sync: the reconciler's LWW baseline must be the
+      // bank as of sync completion, or a bank write landing mid-sync gets
+      // compared against a pre-sync row and an older graph edit could win.
+      const snapshot = readProjectSnapshot(settings.memoryRoot, projectKey)
       const cwd = cwdByProject.get(projectKey)
       if (cwd !== undefined) reconciler.track(projectKey, cwd, snapshot)
       const ps: ProjectStatus = status.projects.get(projectKey) ?? {}

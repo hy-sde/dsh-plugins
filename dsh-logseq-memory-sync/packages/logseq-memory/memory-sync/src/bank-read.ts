@@ -66,12 +66,18 @@ export function listProjectDirs(memoryRoot: string): string[] {
 
 /**
  * Decode bank.jsonl.zstd: scan zstd frames, synchronously decompress each
- * slice, concatenate — the payload is plain JSONL text. Non-zstd bytes
- * (legacy bank.jsonl content or a raw-text fallback) pass through.
+ * slice, concatenate — the payload is plain JSONL text. An empty buffer
+ * passes through as '' (genuinely empty bank); anything else must be a
+ * COMPLETE valid zstd stream — a torn final frame (crash mid-write) or
+ * garbage bytes throw, because silently dropping rows would feed a partial
+ * bank to the projector's removal loop.
  */
 export function decodeBankBytes(bytes: Buffer): string {
   const scan = scanZstdFrames(bytes)
-  if (scan.frames.length === 0) return bytes.toString('utf8')
+  if (scan.frames.length === 0 && scan.tornStart === undefined) return bytes.toString('utf8')
+  if (scan.tornStart !== undefined) {
+    throw new Error(`corrupt bank: torn final zstd frame at byte ${scan.tornStart}`)
+  }
   let text = ''
   for (const frame of scan.frames) {
     text += decompressZstdFrameSync(bytes.subarray(frame.start, frame.end)).toString('utf8')
@@ -100,26 +106,23 @@ function parseLessons(text: string): LessonView[] {
   return lessons
 }
 
-/** Read one project's bank files. Missing files degrade to empty sections. */
+/** Read one project's bank files. Missing files degrade to empty sections;
+ * an existing-but-unreadable bank THROWS — a degraded read must never look
+ * like an empty bank, or the projector's removal loop would delete every
+ * entry block for the cycle (corrupt zstd from a crash mid-write). */
 export function readProjectSnapshot(memoryRoot: string, projectKey: string): ProjectSnapshot {
   const dir = join(memoryRoot, projectKey)
 
   let entries: BankRow[] = []
   const bankPath = join(dir, BANK_FILE)
   if (existsSync(bankPath)) {
-    try {
-      entries = parseBankText(decodeBankBytes(readFileSync(bankPath)))
-    } catch {
-      entries = []
-    }
+    // Throws on unreadable/corrupt content on purpose: callers fail the sync
+    // (lastError) instead of projecting an empty bank over the graph.
+    entries = parseBankText(decodeBankBytes(readFileSync(bankPath)))
   } else {
     const legacy = readTextIfExists(join(dir, LEGACY_BANK_FILE))
     if (legacy !== null) {
-      try {
-        entries = parseBankText(legacy)
-      } catch {
-        entries = []
-      }
+      entries = parseBankText(legacy)
     }
   }
 
