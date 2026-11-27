@@ -15,9 +15,13 @@ directly.
 - `vcs` — TS contract port of omp's native `pi-vcs` surface (error taxonomy,
   repo discovery, newline-safe `joinPatches`, HEAD stat-poll `watch`).
 - `withRepoLock` — in-process per-repository mutation queue (`repo-lock`).
-- `acquireWorktree` / `releaseWorktree` / `listWorktrees` / `pruneWorktrees`
-  / `destroyWorktree` — a durable-lease worktree pool with dry-run safety
-  (`worktree`).
+- `acquireWorktree` / `releaseWorktree` / `listWorktrees` /
+  `verifyWorktrees` / `sweepWorktrees` / `pruneWorktrees` /
+  `destroyWorktree` — a durable-lease worktree pool with persisted lifecycle
+  phases, idle-slot sweeping, and dry-run safety (`worktree`). New slots use
+  copy-on-write filesystem clones by default when APFS clonefile or Linux
+  reflink support is available; `worktreeCoWShare` can warm gitignored
+  directories into the shared template.
 - `conventional` — llm-git canonical commit-type vocabulary plus commit
   message normalization / validation (scopes, summaries, bodies, pep-595
   length rules).
@@ -46,5 +50,5 @@ mount from any user preset that copies `examples/agent-preset/`.
 pnpm install
 pnpm run check   # tsc --noEmit
 pnpm run build   # tsc -p tsconfig.build.json → dist/
-pnpm run test    # vitest (89 tests: conventional/repo-lock/vcs/worktree/service/unit on real temp repos)
+pnpm run test    # vitest: conventional/repo-lock/vcs/worktree/service/unit on real temp repos
 ```

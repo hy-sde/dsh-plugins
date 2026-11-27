@@ -75,6 +75,14 @@ export function apply(ctx: Context, config: Config = {}): void {
     ...config.worktreeBaseBranch !== undefined ? { worktreeBaseBranch: config.worktreeBaseBranch } : {},
     ...config.worktreeFetchBeforeAcquire !== undefined ? { worktreeFetchBeforeAcquire: config.worktreeFetchBeforeAcquire } : {},
     ...config.worktreeLockWaitMs !== undefined ? { worktreeLockWaitMs: config.worktreeLockWaitMs } : {},
+    ...config.worktreeMaxSlots !== undefined ? { worktreeMaxSlots: config.worktreeMaxSlots } : {},
+    ...config.worktreeAutoPrune !== undefined ? { worktreeAutoPrune: config.worktreeAutoPrune } : {},
+    ...config.worktreeMaxIdleMs !== undefined ? { worktreeMaxIdleMs: config.worktreeMaxIdleMs } : {},
+    ...config.worktreeCoW !== undefined ? { worktreeCoW: config.worktreeCoW } : {},
+    ...config.worktreeCoWShare !== undefined ? { worktreeCoWShare: config.worktreeCoWShare } : {},
+    ...config.worktreeCoWWarmIntervalMs !== undefined
+      ? { worktreeCoWWarmIntervalMs: config.worktreeCoWWarmIntervalMs }
+      : {},
   })
   ctx.systemPrompt.section(buildGitPromptSection(config))
 }

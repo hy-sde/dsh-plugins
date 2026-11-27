@@ -80,10 +80,14 @@ dsh --version
   never edit files or run builds. A `staged` review records the verdict that
   releases `commit_apply --push` under a `review-gated` posture.
 - **`worktree`** — a persistent pool of isolated per-task git worktrees with
-  durable leases (firstmate/treehouse model): `acquire` (named `--branch`
-  support for PR/push flows), `release` (lease-checked, dirty/leased slots
-  refused), `list`, `prune`, and `destroy` with dry-run defaults. Pass the
-  lease `path` as a subagent task's workspace and `release` when it settles.
+  durable leases and persisted lifecycle phases (firstmate/treehouse model):
+  `acquire` (named `--branch` support for PR/push flows), `release`
+  (lease-checked, dirty/leased slots refused), `list`, `prune`, and `destroy`
+  with dry-run defaults. New slots use copy-on-write filesystem clones by
+  default when APFS clonefile or Linux reflink support is available;
+  `worktreeCoWShare` can warm gitignored directories into the persistent
+  template. Pass the lease `path` as a subagent task's workspace and
+  `release` when it settles.
 
 ## Install
 
@@ -138,7 +142,7 @@ packages/git/              @hy-sde-org/dsh-git — the ctx.git service
   cordis.patch.yml         host-bundle insert row (stock INSERT form)
   examples/agent-preset/   ready-to-copy user preset (tool row + config)
   src/                     service + diff/topo-sort/lock-files/vcs/repo-lock/
-                           worktree + conventional/ primitives
+                           worktree/cow + conventional primitives
   tests/                   unit + real-repo integration tests
 packages/git/tool-git/     @hy-sde-org/dsh-tool-git — the model tools
   src/                     commit.ts / review.ts / worktree.ts / push-gate.ts /

@@ -14,9 +14,12 @@ Model-facing agentic git tools over the host `ctx.git` service:
   `staged` review records the verdict consumed by the `commit_apply --push`
   gate.
 - **`worktree`** — `acquire` / `release` / `list` / `prune` / `destroy` over
-  a persistent pool of isolated git worktrees with durable leases. The pool
-  is shared infrastructure: never administer a slot you do not own — pruning
-  or destroying a sibling slot destroys another task's live work.
+  a persistent pool of isolated git worktrees with durable leases, persisted
+  lifecycle phases, and automatic idle-slot sweeping. New slots use
+  copy-on-write filesystem clones by default when APFS clonefile or Linux
+  reflink support is available. The pool is shared infrastructure: never
+  administer a slot you do not own — pruning or destroying a sibling slot
+  destroys another task's live work.
 
 Read surfaces (`commit` / `review`) resolve through a host `vcs` service when
 one is registered and probing clean, and otherwise degrade to `ctx.git` —
@@ -25,6 +28,19 @@ the unpublished `@deepseek-ai/dsh-vcs` is never required.
 Plus the `git:tools` system-prompt section. Agent-plane: the package mounts
 as a preset row (`inject` = tools, systemPrompt, git) and resolves the host
 `git` service; it registers no service of its own.
+
+## Worktree configuration
+
+- `worktreeRoot`, `worktreeBaseBranch`, `worktreeFetchBeforeAcquire`, and
+  `worktreeLockWaitMs` control the pool location, cut base, fetch, and lock.
+- `worktreeMaxSlots`, `worktreeAutoPrune`, and `worktreeMaxIdleMs` control
+  capacity and the acquire-time idle-slot sweep.
+- `worktreeCoW` defaults to `auto`; use `off` to force plain
+  `git worktree add`. `DSH_WORKTREE_COW=0` also disables CoW cutting.
+- `worktreeCoWShare` names gitignored repository-relative directories to
+  warm into the persistent template, and `worktreeCoWWarmIntervalMs`
+  controls their minimum refresh interval. Tracked or symlinked directories
+  are never warmed.
 
 ## Install & mount
 
@@ -42,5 +58,5 @@ in the Web UI preset picker. The preset row configures
 pnpm install
 pnpm run check   # tsc --noEmit
 pnpm run build   # tsc -p tsconfig.build.json → dist/
-pnpm run test    # vitest (47 tests: commit/review/worktree/push-gate end-to-end on real temp repos)
+pnpm run test    # vitest: commit/review/worktree/push-gate tests on real temp repos
 ```

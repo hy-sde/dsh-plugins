@@ -1,16 +1,29 @@
 /**
  * The `worktree` tool: a model-facing pool of isolated git worktrees with
- * durable leases (firstmate/treehouse port). One tool, five actions
- * mirroring the treehouse CLI verb surface — `acquire`
+ * durable leases (firstmate port, milestone M2 of firstmate-worktree-scope.md).
+ * One tool, five actions mirroring the treehouse CLI verb surface — `acquire`
  * (cut or reuse a slot and take a lease), `release` (conditional on the exact
  * lease id; parks the slot, refuses dirty unless `force`), `list` (live pool
  * status), `prune` (dry-run removal of idle slots; `yes` executes), and
  * `destroy` (dry-run unless `yes`, with explicit `includeLeased` /
  * `includeUnlanded` overrides for the irreversible cases).
  *
- * The engine — `@hy-sde-org/dsh-git/worktree` — holds every safety
- * invariant; this module is the thin model-facing surface: argument mapping,
- * render, and typed error surfacing (`[CODE]` prefixes on `WorktreeError`).
+ * `acquire` also auto-sweeps the pool first (unless `worktreeAutoPrune` is
+ * false): parked slots idle past `worktreeMaxIdleMs` (default 7 days) are
+ * evicted after re-probing clean+merged, and their merged pool-owned
+ * cut-branches are deleted (`git branch -d`); a non-empty outcome rides back
+ * on the lease as `sweep` and is rendered under it.
+ *
+ * New slots are CoW-cut by default (`worktreeCoW: 'auto'`): on clone-capable
+ * filesystems a persistent template checkout (kept under
+ * `<poolRoot>/.template/`) is cloned into the slot via APFS clonefile / Linux
+ * reflink, so identical files share disk blocks until first write;
+ * `worktreeCoWShare` warms gitignored dirs into the template.
+ * `worktreeCoW: 'off'` (or env `DSH_WORKTREE_COW=0`) restores plain cutting.
+ *
+ * The engine — `@hy-sde-org/dsh-git/worktree` — holds every safety invariant;
+ * this module is the thin model-facing surface: argument mapping, render, and
+ * typed error surfacing (`[CODE]` prefixes on `WorktreeError`).
  * @module @hy-sde-org/dsh-tool-git/worktree
  */
 
@@ -21,9 +34,11 @@ import {
   acquireWorktree,
   releaseWorktree,
   listWorktrees,
+  verifyWorktrees,
   pruneWorktrees,
   destroyWorktree,
   WorktreeError,
+  validateWorktreeSettings,
 } from '@hy-sde-org/dsh-git/worktree'
 import type {
   WorktreeLease,
@@ -31,6 +46,7 @@ import type {
   WorktreePruneResult,
   WorktreeReleaseResult,
   WorktreeDestroyResult,
+
 } from '@hy-sde-org/dsh-git/worktree'
 import { resolveCwd } from './commit.ts'
 
@@ -46,6 +62,27 @@ export interface WorktreeToolConfig {
   worktreeLockWaitMs?: number
   /** Cap on total pooled slots per repository (default 0 = unlimited; reuse still allowed at the cap). */
   worktreeMaxSlots?: number
+  /** Auto-sweep parked slots during acquire (default true). */
+  worktreeAutoPrune?: boolean
+  /** Max ms a parked slot may sit idle before the acquire-time sweep may evict it (default 604800000 = 7 days). */
+  worktreeMaxIdleMs?: number
+  /**
+   * Copy-on-write slot cutting (default `'auto'`): on filesystems supporting
+   * cloning (APFS clonefile, Linux reflink) and repos without submodules, new
+   * slots are populated by cloning a persistent template checkout, so
+   * identical files share disk blocks until first write. `'off'` forces plain
+   * `git worktree add`; env `DSH_WORKTREE_COW=0` also disables it.
+   */
+  worktreeCoW?: 'auto' | 'off'
+  /**
+   * Gitignored repository-relative directory names warmed into the shared CoW
+   * template so every CoW-cut slot starts with a clone of them (e.g.
+   * dependency caches). Empty, absolute, `.` and `..` path segments are
+   * invalid; symlinked paths and tracked dirs are never warmed. CoW only.
+   */
+  worktreeCoWShare?: string[]
+  /** Minimum ms between CoW share refreshes (default 3600000 = 1 hour). */
+  worktreeCoWWarmIntervalMs?: number
 }
 
 type WorktreeAction = 'acquire' | 'release' | 'list' | 'prune' | 'destroy'
@@ -99,6 +136,11 @@ function engineSettings(config: WorktreeToolConfig): {
   fetchBeforeAcquire?: boolean
   lockWaitMs?: number
   maxSlots?: number
+  autoPrune?: boolean
+  maxIdleMs?: number
+  worktreeCoW?: 'auto' | 'off'
+  worktreeCoWShare?: string[]
+  worktreeCoWWarmIntervalMs?: number
 } {
   return {
     ...config.worktreeRoot !== undefined ? { root: config.worktreeRoot } : {},
@@ -106,6 +148,13 @@ function engineSettings(config: WorktreeToolConfig): {
     ...config.worktreeFetchBeforeAcquire !== undefined ? { fetchBeforeAcquire: config.worktreeFetchBeforeAcquire } : {},
     ...config.worktreeLockWaitMs !== undefined ? { lockWaitMs: config.worktreeLockWaitMs } : {},
     ...config.worktreeMaxSlots !== undefined ? { maxSlots: config.worktreeMaxSlots } : {},
+    ...config.worktreeAutoPrune !== undefined ? { autoPrune: config.worktreeAutoPrune } : {},
+    ...config.worktreeMaxIdleMs !== undefined ? { maxIdleMs: config.worktreeMaxIdleMs } : {},
+    ...config.worktreeCoW !== undefined ? { worktreeCoW: config.worktreeCoW } : {},
+    ...config.worktreeCoWShare !== undefined ? { worktreeCoWShare: config.worktreeCoWShare } : {},
+    ...config.worktreeCoWWarmIntervalMs !== undefined
+      ? { worktreeCoWWarmIntervalMs: config.worktreeCoWWarmIntervalMs }
+      : {},
   }
 }
 
@@ -115,6 +164,8 @@ function engineSettings(config: WorktreeToolConfig): {
  * @param config - pool settings (root, base branch, fetch behavior).
  */
 export function applyWorktreeTool(ctx: Context, config: WorktreeToolConfig = {}): void {
+  const settings = engineSettings(config)
+  validateWorktreeSettings(settings)
   ctx.tools.register(defineTool({
     name: 'worktree',
     description:
@@ -123,6 +174,11 @@ export function applyWorktreeTool(ctx: Context, config: WorktreeToolConfig = {})
       + 'or reuses a provably-idle one, returning `path` + `leaseId`; `release` returns the slot (refuses dirty unless `force`) '
       + 'is conditional on the exact lease id; `list` shows live pool status; `prune` removes only idle slots (dry-run '
       + 'without `yes`); `destroy` removes one slot (dry-run without `yes`, refuses leased/dirty unless the explicit flag). '
+      + 'Before choosing a slot, `acquire` auto-sweeps parked slots idle past the TTL (default 7 days) and deletes their '
+      + 'merged cut-branches (disable with `worktreeAutoPrune: false`); a non-empty sweep outcome returns on the lease as `sweep`. '
+      + 'On clone-capable filesystems (APFS clonefile, Linux reflink) new slots are populated by cloning a persistent template '
+      + 'checkout — identical files share disk blocks until first write (`worktreeCoW: \'auto\'` default, `\'off\'` forces plain '
+      + 'worktree add; `worktreeCoWShare` warms gitignored dirs like node_modules into every new slot). '
       + 'Work at `lease.path` — it is a normal git worktree of the same repository; finish with release before shipping. '
       + 'Only ever administer slots you own: prune/destroy are shared-pool administration with live-work risk, so never touch another task\'s slot.',
     parameters: {
@@ -163,6 +219,53 @@ export function applyWorktreeTool(ctx: Context, config: WorktreeToolConfig = {})
               leasedAt: { type: 'string', required: true },
               baseBranch: { type: 'string', required: true },
               branch: { type: 'string' },
+              sweep: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  evicted: {
+                    type: 'array',
+                    required: true,
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      properties: {
+                        name: { type: 'string', required: true },
+                        path: { type: 'string', required: true },
+                        branch: { type: 'string' },
+                      },
+                    },
+                  },
+                  /* jscpd:ignore-start -- the sweep output schema repeats the name/path/reason item shape used by prune. */
+                  skipped: {
+                    type: 'array',
+                    required: true,
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      properties: {
+                        name: { type: 'string', required: true },
+                        path: { type: 'string', required: true },
+                        reason: { type: 'string', required: true },
+                      },
+                    },
+                  },
+                  /* jscpd:ignore-end */
+                  deletedBranches: { type: 'array', required: true, items: { type: 'string' } },
+                  retainedBranches: {
+                    type: 'array',
+                    required: true,
+                    items: {
+                      type: 'object',
+                      additionalProperties: false,
+                      properties: {
+                        branch: { type: 'string', required: true },
+                        reason: { type: 'string' },
+                      },
+                    },
+                  },
+                },
+              },
             },
           },
           released: {
@@ -188,6 +291,7 @@ export function applyWorktreeTool(ctx: Context, config: WorktreeToolConfig = {})
                 leasedAt: { type: 'string' },
                 baseBranch: { type: 'string', required: true },
                 branch: { type: 'string' },
+                parkedAt: { type: 'string' },
                 dirty: { type: 'boolean', required: true },
                 merged: { type: 'boolean', required: true },
                 exists: { type: 'boolean', required: true },
@@ -211,6 +315,7 @@ export function applyWorktreeTool(ctx: Context, config: WorktreeToolConfig = {})
                   },
                 },
               },
+              /* jscpd:ignore-start -- the prune output schema repeats the name/path/reason item shape for candidates and skipped. */
               skipped: {
                 type: 'array',
                 required: true,
@@ -224,6 +329,7 @@ export function applyWorktreeTool(ctx: Context, config: WorktreeToolConfig = {})
                   },
                 },
               },
+              /* jscpd:ignore-end */
               removed: { type: 'array', required: true, items: { type: 'string' } },
             },
           },
@@ -246,7 +352,6 @@ export function applyWorktreeTool(ctx: Context, config: WorktreeToolConfig = {})
     isConcurrencySafe: () => true,
     async execute(args: WorktreeArgs, exec: ToolExecution) {
       const cwd = resolveCwd(exec, args.cwd)
-      const settings = engineSettings(config)
       const signal = exec.signal
       const warnings: string[] = []
       try {
@@ -279,6 +384,15 @@ export function applyWorktreeTool(ctx: Context, config: WorktreeToolConfig = {})
             return { action: 'list', cwd, worktrees, warnings } satisfies WorktreeToolValue
           }
           case 'prune': {
+            // Re-probe unleased slots before trusting the persisted phases:
+            // a slot parked earlier but dirtied externally flips to damaged
+            // here and is skipped, instead of being force-removed.
+            const verified = await verifyWorktrees(ctx.git, cwd, { settings, signal })
+            const probed = verified.filter(entry => entry.status !== 'leased')
+            const damaged = probed.filter(entry => entry.status === 'damaged').length
+            if (probed.length > 0) {
+              warnings.push(`worktree: re-probed ${probed.length} unleased slot(s) before prune (${damaged} damaged)`)
+            }
             const prune = await pruneWorktrees(ctx.git, cwd, {
               ...args.yes === true ? { yes: true } : {},
               ...args.all === true ? { all: true } : {},
@@ -326,6 +440,13 @@ function renderWorktreeValue(value: WorktreeToolValue): string {
         `  base: ${lease.baseBranch}`,
         `  head: ${lease.branch ?? 'detached'}`,
       ]
+      const sweep = lease.sweep
+      if (sweep !== undefined) {
+        for (const item of sweep.evicted) lines.push(`auto-swept (idle past TTL): ${item.path}`)
+        for (const branch of sweep.deletedBranches) lines.push(`branch deleted (merged): ${branch}`)
+        for (const item of sweep.retainedBranches) lines.push(`branch retained (${item.reason ?? 'unmerged'}): ${item.branch}`)
+        for (const item of sweep.skipped) lines.push(`sweep skip (${item.reason}): ${item.path}`)
+      }
       if (value.warnings.length > 0) lines.push(...value.warnings.map(warning => `warning: ${warning}`))
       return lines.join('\n')
     }
@@ -341,14 +462,18 @@ function renderWorktreeValue(value: WorktreeToolValue): string {
       if (items.length === 0) return 'No worktrees in the pool for this repository.'
       const lines = [`Worktree pool (${items.length}):`]
       for (const item of items) {
+        // Leased slots are not probed (the owner mutates them), so their
+        // dirty/merged booleans carry no live meaning — only parked/damaged
+        // slots reflect recorded state.
+        const probed = item.status !== 'leased'
         const detail = [
           `#${item.name}`,
           item.status,
           item.path,
           item.leaseHolder !== undefined ? `holder=${item.leaseHolder}` : undefined,
           item.branch !== undefined ? `branch=${item.branch}` : 'detached',
-          item.dirty ? 'DIRTY' : undefined,
-          item.merged ? 'merged' : 'unmerged',
+          probed && item.dirty ? 'DIRTY' : undefined,
+          probed ? (item.merged ? 'merged' : 'unmerged') : undefined,
         ].filter(part => part !== undefined).join(' ')
         lines.push(`  ${detail}`)
       }

@@ -1,35 +1,53 @@
 # Third-Party Notices
 
-This project incorporates code derived from the following third-party
-projects, under the terms of the MIT License. Each derived file carries the
-attribution in its header; this notice aggregates the provenance.
+This project incorporates code or behavior derived from the following projects under the MIT License.
 
 ## oh-my-pi
 
-- **Project**: https://github.com/can1357/oh-my-pi (MIT License)
-- **Copyright**: Copyright (c) 2025 Mario Zechner, Copyright (c) 2025-2026 Can Bölük
-- **Derived modules**:
-  - `@hy-sde-org/dsh-memory` — the durable project-scoped `local` memory
-    backend: `bank.jsonl` working entries, `learned.md` lessons,
-    `memory_summary.md` consolidation, injection neutralization, IDF/stem
-    lexical search, and the retain/recall/reflect/memory_edit/learn data
-    model.
-  - `@hy-sde-org/dsh-tool-memory` — the model-facing memory tools and the
-    first-turn project-memory prompt injection.
+- **Project**: <https://github.com/can1357/oh-my-pi>
+- **License**: MIT
+- **Copyright**: Copyright (c) 2025 Mario Zechner; Copyright (c) 2025-2026 Can Bölük
+- **Derived modules**: git diff parsing, commit planning and application, conventional commit handling, and model-facing review behavior.
 
 ## DeepSeek Harness
 
-- **Project**: https://github.com/deepseek-ai/deepseek-harness (MIT License)
+- **Project**: <https://github.com/deepseek-ai/deepseek-harness>
+- **License**: MIT
 - **Copyright**: Copyright (c) 2026 DeepSeek
-- **Derived**: the `ctx.memory` service shape follows the harness service
-  seam conventions (`Service`, inject, effect-scoped registration).
+- **Derived modules**: Cordis git service integration, durable worktree pool, copy-on-write engine, and model-facing git tools.
 
-License text (identical for all listed projects):
+## treehouse
 
-```
+- **Project**: <https://github.com/kunchenguid/treehouse>
+- **License**: MIT
+- **Copyright**: Copyright (c) 2026 kunchenguid
+- **Derived behavior**: durable worktree leases and treehouse-compatible pool-state field names.
+
+## git-cow
+
+- **Project**: <https://github.com/gabrielkoerich/git-cow>
+- **License**: MIT
+- **Copyright**: Copyright (c) 2026 Gabriel Koerich
+- **Derived behavior**: persistent template refresh and copy-on-write worktree population strategy.
+
+## @hy-sde-org/effect
+
+The git service's subprocess runner uses [`@hy-sde-org/effect`](https://www.npmjs.com/package/@hy-sde-org/effect), a trimmed source fork of [`effect`](https://github.com/Effect-TS/effect) `packages/effect` at tag `effect@4.0.5` (commit `7f524e25cfb49a71ac39b0f44278d08d40dda5de`). The fork carries only the combinator core and its closed dependency set.
+
+- **License**: MIT
+- **Copyright**: Copyright (c) 2023 Effectful Technologies Inc.
+
+The MIT terms applicable to these derived portions are:
+
+```text
 MIT License
 
-Copyright (c) 2026 hy-sde
+Copyright (c) 2025 Mario Zechner
+Copyright (c) 2025-2026 Can Bölük
+Copyright (c) 2026 DeepSeek
+Copyright (c) 2026 kunchenguid
+Copyright (c) 2026 Gabriel Koerich
+Copyright (c) 2023 Effectful Technologies Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -49,12 +67,3 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
-## @hy-sde-org/effect
-
-The git service's subprocess runner (`run()`) uses [`@hy-sde-org/effect`](https://www.npmjs.com/package/@hy-sde-org/effect) —
-a trimmed source fork of [`effect`](https://github.com/Effect-TS/effect) `packages/effect`
-at tag `effect@4.0.5` (commit `7f524e25cfb49a71ac39b0f44278d08d40dda5de`). The fork carries
-only the combinator core (`Effect`, `Cause`, `Data`, `Deferred`, `Exit`, `Scheduler` and their
-closed dependency set — 62 of 519 upstream source files) and has zero runtime dependencies.
-MIT License, Copyright (c) 2023 Effectful Technologies Inc.
