@@ -76,9 +76,12 @@ dsh --version
 - **`review`** — parallel code review over git changes (working tree, staged,
   or a commit range) with dedicated reviewer subagents. Every finding is
   ranked **P0–P3** with a confidence score; the tool returns all findings
-  sorted by severity plus a ship/reject verdict. Reviewers are read-only and
-  never edit files or run builds. A `staged` review records the verdict that
-  releases `commit_apply --push` under a `review-gated` posture.
+  sorted by severity plus a ship/reject verdict. Any assigned reviewer failure
+  returns `reject`, so `ship` always represents complete fan-out. Under an
+  active `review-gated` policy, staged-review calls are capped per repository
+  HEAD and `ship` is terminal. Reviewers are read-only and never edit files or
+  run builds. A `staged` review records the verdict that releases
+  `commit_apply --push` under a `review-gated` posture.
 - **`worktree`** — a persistent pool of isolated per-task git worktrees with
   durable leases and persisted lifecycle phases (firstmate/treehouse model):
   `acquire` (named `--branch` support for PR/push flows), `release`

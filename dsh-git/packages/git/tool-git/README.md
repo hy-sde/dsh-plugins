@@ -10,9 +10,11 @@ Model-facing agentic git tools over the host `ctx.git` service:
   `--push` pushes the current named branch (upstream recorded) and is
   released only by a current `review --target staged` ship verdict.
 - **`review`** — fan the diff out to parallel reviewer subagents, rank every
-  finding P0–P3 with confidence, and aggregate a ship/reject verdict; a
-  `staged` review records the verdict consumed by the `commit_apply --push`
-  gate.
+  finding P0–P3 with confidence, and aggregate a ship/reject verdict. Any
+  assigned reviewer failure returns `reject`, so `ship` always represents
+  complete fan-out. Under an active `review-gated` policy, staged-review calls
+  are capped per repository HEAD and `ship` is terminal. A `staged` review
+  records the verdict consumed by the `commit_apply --push` gate.
 - **`worktree`** — `acquire` / `release` / `list` / `prune` / `destroy` over
   a persistent pool of isolated git worktrees with durable leases, persisted
   lifecycle phases, and automatic idle-slot sweeping. New slots use

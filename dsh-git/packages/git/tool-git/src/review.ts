@@ -18,7 +18,8 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { parseFileDiffs } from '@hy-sde-org/dsh-git'
 import type { SubagentActivation } from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-spill'
-import { resolveCwd } from './commit.ts'
+import { resolveCwd, reviewGateOf } from './commit.ts'
+import { resolvePosture } from './orchestration-policy.ts'
 import { openReads, type ReadSurface } from './reads.ts'
 import { headOf, indexTreeOf, recordReviewVerdict } from './push-gate.ts'
 import type { GitService } from '@hy-sde-org/dsh-git'
@@ -142,10 +143,17 @@ async function recordStagedVerdict(
   })
 }
 
+interface ReviewCycle {
+  head: string
+  passes: number
+  terminal: boolean
+}
+
 export function applyReviewTool(ctx: Context, config: ReviewToolConfig = {}): void {
   const provider = config.provider ?? DEFAULT_PROVIDER
   const maxReviewers = config.maxReviewers ?? DEFAULT_MAX_REVIEWERS
   const maxReviewerDiffChars = config.maxReviewerDiffChars ?? DEFAULT_MAX_REVIEWER_DIFF_CHARS
+  const reviewCycles = new Map<string, ReviewCycle>()
 
   ctx.tools.register(defineTool({
     name: 'review',
@@ -153,7 +161,8 @@ export function applyReviewTool(ctx: Context, config: ReviewToolConfig = {}): vo
       'Run a parallel code review over git changes (working tree, staged, or a commit range) with dedicated reviewer '
       + 'subagents. Every finding is ranked P0–P3 with a confidence score; the tool returns all findings sorted by severity '
       + 'and a ship/reject verdict with explanation. Reviewers are read-only (git diff/log/show, read, grep, ast_grep) and '
-      + 'never edit files or run builds. Use the focus filter to review only the paths that matter.',
+      + 'never edit files or run builds. Use the focus filter to review only the paths that matter. Under an active '
+      + 'review-gated policy, staged review calls are bounded per repository HEAD and ship is terminal.',
     parameters: {
       target: {
         type: 'string',
@@ -262,6 +271,37 @@ export function applyReviewTool(ctx: Context, config: ReviewToolConfig = {}): vo
       }
 
       const target = args.target ?? 'worktree'
+      let activeCycle: ReviewCycle | undefined
+      const reviewGate = reviewGateOf(ctx)
+      if (target === 'staged' && reviewGate !== undefined) {
+        const root = await ctx.git.root(cwd, exec.signal)
+        if (resolvePosture(reviewGate.posture, root, reviewGate.default) === 'review-gated') {
+          const head = await headOf(ctx.git, cwd, exec.signal)
+          const recorded = reviewCycles.get(root)
+          const cycle = recorded?.head === head
+            ? recorded
+            : { head, passes: 0, terminal: false }
+          if (cycle.terminal) {
+            throw new Error(
+              'review cycle already shipped for the current HEAD and is terminal; do not run review again. '
+              + 'If the staged range changed after ship, stop and report the new change instead of reopening the cycle.',
+            )
+          }
+          if (cycle.passes >= reviewGate.maxReviewPasses) {
+            throw new Error(
+              `review cycle exhausted its ${reviewGate.maxReviewPasses}-pass limit for the current HEAD; `
+              + 'stop autonomous work and report the blocker instead of running review again.',
+            )
+          }
+          cycle.passes += 1
+          reviewCycles.set(root, cycle)
+          activeCycle = cycle
+        }
+      }
+      const finishReview = (value: ReviewValue): ReviewValue => {
+        if (activeCycle !== undefined && value.verdict === 'ship') activeCycle.terminal = true
+        return value
+      }
       const diffText = await resolveReviewDiff(reads, target, args.range)
       const diffFor = new Map(parseFileDiffs(diffText).map(file => [file.filename, file.content]))
       const allFiles = Array.from(diffFor.keys())
@@ -289,7 +329,7 @@ export function applyReviewTool(ctx: Context, config: ReviewToolConfig = {}): vo
           warnings,
         }
         await recordStagedVerdict(ctx.git, cwd, exec.signal, value)
-        return value
+        return finishReview(value)
       }
 
 
@@ -328,14 +368,15 @@ export function applyReviewTool(ctx: Context, config: ReviewToolConfig = {}): vo
       })
 
       const incorrect = slicesResult.filter(slice => slice.overall_correctness === 'incorrect')
-      // If every reviewer failed, we cannot approve unreviewed changes.
-      const noReviewerCompleted = slicesResult.length === 0 && errors.length > 0
-      const verdict: 'ship' | 'reject' = incorrect.length > 0 || noReviewerCompleted ? 'reject' : 'ship'
+      // A verdict is trustworthy only when every assigned reviewer completed.
+      // Partial transport or schema failures leave the reviewed surface
+      // incomplete, so the review fails closed.
+      const verdict: 'ship' | 'reject' = errors.length > 0 || incorrect.length > 0 ? 'reject' : 'ship'
       const confidence = slicesResult.length === 0
         ? 0
         : Math.min(...slicesResult.map(slice => slice.confidence))
-      const verdictExplanation = noReviewerCompleted
-        ? `No reviewer completed (${errors.length} of ${slices.length} failed); refusing to approve unreviewed changes.`
+      const verdictExplanation = errors.length > 0
+        ? `Review rejected: ${errors.length} of ${slices.length} reviewer(s) failed — review evidence is incomplete.`
         : verdict === 'reject'
           ? `${incorrect.length} of ${slicesResult.length} reviewers found blocking problems. `
             + incorrect.map(slice => `[${slice.label}] ${slice.explanation}`).join(' ')
@@ -356,7 +397,7 @@ export function applyReviewTool(ctx: Context, config: ReviewToolConfig = {}): vo
         warnings,
       }
       await recordStagedVerdict(ctx.git, cwd, exec.signal, value)
-      return value
+      return finishReview(value)
 
       async function collectSlice(sliceFiles: string[], index: number): Promise<
         { kind: 'ok'; slice: SliceResult } | { kind: 'error'; error: string }

@@ -33,9 +33,11 @@ policy has five parts:
 4. **Same-quality gate (P2)** — when the policy is enabled, the review gate is
    active too (opt out with `reviewGate.enabled: false`). Under the default
    `review-gated` posture a `commit_apply --push` is **refused until
-   `review --target staged` returns `ship` for the exact current staged range**
-   (identity = pre-commit HEAD + index tree); `reject` verdicts always block.
-   Only an explicit `fast` posture entry skips the gate — never infer trust.
+   `review { target: "staged" }` returns `ship` for the exact current staged
+   range** (identity = pre-commit HEAD + index tree). `ship` ends the cycle;
+   after `reject`, fix only P0–P2 findings and retry up to
+   `reviewGate.maxReviewPasses`; P3 findings become follow-up. Only an explicit
+   `fast` posture entry skips the gate — never infer trust.
 5. **Outcomes-not-mechanics reporting (P3)** — captain-facing prose follows an
    outcome contract (one block per wave; every "needs you" is a decision,
    blocker, credential need, or review-ready result; mechanics vocabulary
@@ -80,6 +82,7 @@ parallelize-by-default:
 | `serializeReasons` | all four | Accepted reasons to serialize: `same-file-edit`, `semantic-dependency`, `shared-mutable-state`, `incompatible-concurrency`. |
 | `announcePlan` | `true` | Show the captain one plan summary before a wave is dispatched. |
 | `reviewGate.enabled` | `active` | The gate is active whenever the policy is enabled; `false` exits it. |
+| `reviewGate.maxReviewPasses` | `3` | Maximum staged-review calls for one repository HEAD; the review tool refuses another call after this limit or after `ship`. |
 | `reviewGate.default` | `review-gated` | Standing posture for repositories without an explicit entry. |
 | `reviewGate.posture` | `{}` | Explicit standing posture per repository-root prefix (`*` = global; longest matching prefix wins). Host-owned config — never repo files. |
 | `reviewGate.requireVerdict` | `ship` | The only verdict that releases a push today. |
@@ -139,9 +142,9 @@ see the guard.
 
 ## Known Limitations and Deferred Work
 
-- **Only the isolation guard is fail-closed.** Classification, fan-out ceiling,
-  announce-plan, and steering are prompt-level guidance — there is no
-  scheduler daemon.
+- **Review-cycle state is in-process.** The review tool enforces the pass
+  ceiling and terminal `ship` for each repository HEAD while the host runs.
+  A host restart resets that counter; the push gate remains fail-closed.
 - **Incapable providers warn, they do not fail.** An out-of-process backend
   degrades to a reported warning; for hard failure, enforce at the
   composition level (`isolation: required` with an in-process provider).

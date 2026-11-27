@@ -21,6 +21,8 @@ export type PushPosture = 'review-gated' | 'fast'
 export interface ReviewGateConfig {
   /** Gate active whenever the policy is enabled; explicitly `false` exits it (default: active). */
   enabled?: boolean
+  /** Maximum staged-review calls for one repository HEAD before the tool refuses another call (default 3). */
+  maxReviewPasses?: number
   /** Standing posture for repositories without an explicit entry (default `review-gated`). */
   default?: PushPosture
   /** Explicit standing posture per repository-root prefix (`*` = global default; longest prefix wins). */
@@ -34,6 +36,7 @@ export interface ReviewGateConfig {
 /** Fully-resolved review-gate config (every knob present). */
 export interface ResolvedReviewGateConfig {
   enabled: boolean
+  maxReviewPasses: number
   default: PushPosture
   posture: Record<string, PushPosture>
   requireVerdict: 'ship'
@@ -61,6 +64,7 @@ const GATE_UNAVAILABLE_MODES = ['block', 'warn'] as const
 function defaultReviewGate(): ResolvedReviewGateConfig {
   return {
     enabled: true,
+    maxReviewPasses: 3,
     default: 'review-gated',
     posture: {},
     requireVerdict: 'ship',
@@ -78,6 +82,9 @@ export function resolvePolicyConfig(config: OrchestrationPolicyConfig = {}): Res
     }
     if (gate.enabled !== undefined && typeof gate.enabled !== 'boolean') {
       throw new Error(`orchestration-policy: \`reviewGate.enabled\` must be a boolean (got ${JSON.stringify(gate.enabled)})`)
+    }
+    if (gate.maxReviewPasses !== undefined && (!Number.isInteger(gate.maxReviewPasses) || gate.maxReviewPasses < 1)) {
+      throw new Error('orchestration-policy: `reviewGate.maxReviewPasses` must be a positive integer')
     }
     if (gate.default !== undefined && !PUSH_POSTURES.includes(gate.default)) {
       throw new Error(
@@ -105,6 +112,7 @@ export function resolvePolicyConfig(config: OrchestrationPolicyConfig = {}): Res
     }
     reviewGate = {
       enabled: gate.enabled ?? true,
+      maxReviewPasses: gate.maxReviewPasses ?? 3,
       default: gate.default ?? 'review-gated',
       posture,
       requireVerdict: gate.requireVerdict ?? 'ship',

@@ -15,6 +15,7 @@ import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import * as Git from '@hy-sde-org/dsh-git'
 import toolGitPackage from '@hy-sde-org/dsh-tool-git'
 import LocalSpillStore from '@deepseek-ai/dsh-spill-local'
+import orchestrationPolicyPackage from '../src/orchestration-policy.ts'
 import {
   toPriority,
   sliceByWeight,
@@ -54,7 +55,7 @@ async function call(name: string, args: unknown): Promise<{ value: unknown }> {
 interface CannedReviewer {
   overall_correctness: 'correct' | 'incorrect'
   explanation: string
-  confidence: number
+  confidence?: number
   findings?: unknown[]
 }
 
@@ -182,6 +183,26 @@ describe('review tool with fabricated reviewers', () => {
     expect(value.errors).toEqual([])
   })
 
+  it('rejects a partial review when one reviewer fails', async () => {
+    await seedChanges()
+    resetFake()
+    cannedRuns = [
+      { overall_correctness: 'correct', explanation: 'a is correct', confidence: 0.9, findings: [] },
+      { overall_correctness: 'correct', explanation: 'b omitted confidence' },
+    ]
+    const value = (await call('review', { target: 'staged', maxReviewers: 2 })).value as {
+      verdict: string
+      verdictExplanation: string
+      slices: unknown[]
+      errors: string[]
+    }
+    expect(value.verdict).toBe('reject')
+    expect(value.slices).toHaveLength(1)
+    expect(value.errors).toEqual(['reviewer 2/2 failed: completed'])
+    expect(value.verdictExplanation).toBe('Review rejected: 1 of 2 reviewer(s) failed — review evidence is incomplete.')
+    resetFake()
+  })
+
   it('rejects when any reviewer reports incorrect', async () => {
     await seedChanges()
     resetFake()
@@ -259,6 +280,37 @@ describe('review tool with fabricated reviewers', () => {
     } finally {
       erroringStart = false
     }
+  })
+})
+
+describe('review cycle convergence', () => {
+  it('treats ship as terminal and rejects calls beyond the configured pass limit', async () => {
+    await ctx.plugin(orchestrationPolicyPackage, { enabled: true, reviewGate: { maxReviewPasses: 2 } })
+    await seedChanges()
+    resetFake()
+    cannedRuns = [{ overall_correctness: 'correct', explanation: 'ready to ship', confidence: 1, findings: [] }]
+    const shipped = (await call('review', { target: 'staged', maxReviewers: 1 })).value as { verdict: string }
+    expect(shipped.verdict).toBe('ship')
+    await expect(call('review', { target: 'staged', maxReviewers: 1 })).rejects.toThrow(
+      'review cycle already shipped for the current HEAD and is terminal',
+    )
+
+    runGit(['commit', '-q', '-m', 'reset review cycle'])
+    await writeFile(join(dir, 'src/a.ts'), 'const a = 3;\n')
+    runGit(['add', 'src/a.ts'])
+    resetFake()
+    cannedRuns = [
+      { overall_correctness: 'incorrect', explanation: 'still blocked', confidence: 1, findings: [] },
+      { overall_correctness: 'incorrect', explanation: 'still blocked', confidence: 1, findings: [] },
+    ]
+    const firstRejected = (await call('review', { target: 'staged', maxReviewers: 1 })).value as { verdict: string }
+    expect(firstRejected.verdict).toBe('reject')
+    const secondRejected = (await call('review', { target: 'staged', maxReviewers: 1 })).value as { verdict: string }
+    expect(secondRejected.verdict).toBe('reject')
+    await expect(call('review', { target: 'staged', maxReviewers: 1 })).rejects.toThrow(
+      'review cycle exhausted its 2-pass limit for the current HEAD',
+    )
+    resetFake()
   })
 })
 

@@ -9,9 +9,9 @@
 A standalone public package: **`@hy-sde-org/dsh-orchestration-policy`** — the
 parallelize-by-default orchestration policy layer for DeepSeek Harness:
 config-driven fan-out rules, the fail-closed task-isolation guard, review-gate
-posture resolution, and the `orchestration:policy` system-prompt section
-([firstmate](https://github.com/kunchenguid/firstmate) dispatch-profile shape), rendered from the same resolved config that
-drives the guards so text and enforcement cannot drift.
+posture resolution, bounded review-cycle guidance, and the
+`orchestration:policy` system-prompt section
+([firstmate](https://github.com/kunchenguid/firstmate) dispatch-profile shape), rendered from the same resolved config that drives the guards so text and enforcement cannot drift.
 
 > **Conceptually inspired by
 > [firstmate](https://github.com/kunchenguid/firstmate)** (MIT, © 2026 Kun Chen) —

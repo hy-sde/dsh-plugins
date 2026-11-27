@@ -181,6 +181,7 @@ describe('reviewGate config resolution', () => {
       default: 'review-gated',
       posture: {},
       requireVerdict: 'ship',
+      maxReviewPasses: 3,
       onUnavailable: 'block',
     })
     expect(resolved.scoutPolicy.knowledgeOnly).toHaveLength(5)
@@ -189,12 +190,13 @@ describe('reviewGate config resolution', () => {
   it('resolves a partial reviewGate + scoutPolicy over the defaults', () => {
     const resolved = resolvePolicyConfig({
       enabled: true,
-      reviewGate: { default: 'fast', posture: { '/trusted': 'fast', '/gated': 'review-gated', '*': 'review-gated' }, onUnavailable: 'warn' },
+      reviewGate: { default: 'fast', posture: { '/trusted': 'fast', '/gated': 'review-gated', '*': 'review-gated' }, maxReviewPasses: 5, onUnavailable: 'warn' },
       scoutPolicy: { knowledgeOnly: ['diagnose', 'audit'] },
     })
     expect(resolved.reviewGate.enabled).toBe(true)
     expect(resolved.reviewGate.default).toBe('fast')
     expect(resolved.reviewGate.onUnavailable).toBe('warn')
+    expect(resolved.reviewGate.maxReviewPasses).toBe(5)
     expect(resolved.reviewGate.requireVerdict).toBe('ship')
     expect(resolved.scoutPolicy.knowledgeOnly).toEqual(['diagnose', 'audit'])
   })
@@ -202,6 +204,8 @@ describe('reviewGate config resolution', () => {
   it('rejects malformed reviewGate config with actionable messages', () => {
     const cases: Array<[Record<string, unknown>, string]> = [
       [{ reviewGate: { enabled: 'yes' } }, 'reviewGate.enabled'],
+      [{ reviewGate: { maxReviewPasses: 0 } }, 'reviewGate.maxReviewPasses'],
+      [{ reviewGate: { maxReviewPasses: 1.5 } }, 'reviewGate.maxReviewPasses'],
       [{ reviewGate: { default: 'strict' } }, 'reviewGate.default'],
       [{ reviewGate: { posture: { '/x': 'sometimes' } } }, 'posture for "/x"'],
       [{ reviewGate: { requireVerdict: 'approve' } }, 'reviewGate.requireVerdict'],
@@ -239,7 +243,12 @@ describe('P2 prompt rendering', () => {
       scoutPolicy: { knowledgeOnly: ['audit'] },
     }))
     expect(section.text).toContain('Quality gate')
-    expect(section.text).toContain('review --target staged')
+    expect(section.text).toContain('review { target: "staged"')
+    expect(section.text).toContain('blocking P0–P2')
+    expect(section.text).toContain('non-blocking P3')
+    expect(section.text).toContain('at most 3 total review passes')
+    expect(section.text).toContain('stop autonomous work')
+    expect(section.text).toContain('refuses another staged review after `ship`')
     expect(section.text).toContain('commit_apply --push')
     expect(section.text).toContain('explicit `fast` posture')
     expect(section.text).toContain('Knowledge-only intents (audit)')

@@ -67,6 +67,8 @@ export type PushPosture = 'review-gated' | 'fast'
 export interface ReviewGateConfig {
   /** Gate active whenever the policy is enabled; explicitly `false` exits it (default: active). */
   enabled?: boolean
+  /** Maximum staged-review calls for one repository HEAD before the tool refuses another call (default 3). */
+  maxReviewPasses?: number
   /** Standing posture for repositories without an explicit entry (default `review-gated`). */
   default?: PushPosture
   /**
@@ -122,6 +124,7 @@ export const DEFAULT_FORBIDDEN_TERMS = [
 /** Fully-resolved review-gate config (every knob present). */
 export interface ResolvedReviewGateConfig {
   enabled: boolean
+  maxReviewPasses: number
   default: PushPosture
   posture: Record<string, PushPosture>
   requireVerdict: 'ship'
@@ -154,6 +157,7 @@ export const DEFAULT_POLICY_CONFIG: ResolvedPolicyConfig = {
   announcePlan: true,
   reviewGate: {
     enabled: true,
+    maxReviewPasses: 3,
     default: 'review-gated',
     posture: {},
     requireVerdict: 'ship',
@@ -171,6 +175,7 @@ export const DEFAULT_POLICY_CONFIG: ResolvedPolicyConfig = {
 function defaultReviewGate(): ResolvedReviewGateConfig {
   return {
     enabled: true,
+    maxReviewPasses: 3,
     default: 'review-gated',
     posture: {},
     requireVerdict: 'ship',
@@ -209,6 +214,9 @@ export function resolvePolicyConfig(config: OrchestrationPolicyConfig = {}): Res
     if (gate.enabled !== undefined && typeof gate.enabled !== 'boolean') {
       throw new Error(`orchestration-policy: \`reviewGate.enabled\` must be a boolean (got ${JSON.stringify(gate.enabled)})`)
     }
+    if (gate.maxReviewPasses !== undefined && (!Number.isInteger(gate.maxReviewPasses) || gate.maxReviewPasses < 1)) {
+      throw new Error('orchestration-policy: `reviewGate.maxReviewPasses` must be a positive integer')
+    }
     if (gate.default !== undefined && !PUSH_POSTURES.includes(gate.default)) {
       throw new Error(
         `orchestration-policy: \`reviewGate.default\` must be 'review-gated' or 'fast' (got ${JSON.stringify(gate.default)})`,
@@ -239,6 +247,7 @@ export function resolvePolicyConfig(config: OrchestrationPolicyConfig = {}): Res
     }
     reviewGate = {
       enabled: gate.enabled ?? true,
+      maxReviewPasses: gate.maxReviewPasses ?? 3,
       default: gate.default ?? 'review-gated',
       posture,
       requireVerdict: gate.requireVerdict ?? 'ship',
@@ -429,7 +438,7 @@ export function buildOrchestrationPromptSection(config: ResolvedPolicyConfig = D
   let number = 5
   if (config.reviewGate.enabled) {
     post.push(
-      `${number}. Quality gate: under the \`review-gated\` posture (the default for any repository without an explicit \`fast\` entry), a push is REFUSED until \`review --target staged\` returns \`ship\` for the CURRENT staged range — run \`review\` after staging, before \`commit_apply --push\`. Any change after the review makes the verdict stale and a re-review is required; a \`reject\` verdict always blocks (even under \`onUnavailable: warn\`). Only an explicit \`fast\` posture skips the gate — never infer trust.`,
+      `${number}. Quality gate: under the \`review-gated\` posture (the default for any repository without an explicit \`fast\` entry), a push is REFUSED until \`review { target: "staged" }\` returns \`ship\` for the CURRENT staged range — run it after staging, before \`commit_apply --push\`. A \`ship\` verdict is terminal for the current HEAD: proceed to \`commit_apply --push\` without further edits or review; report non-blocking P3 findings as follow-up. After \`reject\`, fix only blocking P0–P2 findings and re-run \`review { target: "staged" }\`. Spend at most ${config.reviewGate.maxReviewPasses} total review passes, including reviewer failures. The review tool refuses another staged review after \`ship\` or after the pass limit; if another required change appears or no pass ships, stop autonomous work and report the blocker instead of reopening the cycle. A \`reject\` always blocks (even under \`onUnavailable: warn\`); only an explicit \`fast\` posture skips the gate — never infer trust.`,
     )
     number += 1
   }
