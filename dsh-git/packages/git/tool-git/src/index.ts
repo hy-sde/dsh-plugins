@@ -22,12 +22,11 @@ import type {} from '@hy-sde-org/dsh-git'
 import { applyCommitTool, applyCommitApplyTool } from './commit.ts'
 import { applyReviewTool } from './review.ts'
 import { applyWorktreeTool } from './worktree.ts'
-import type { WorktreeToolConfig } from './worktree.ts'
 import { buildGitPromptSection } from './prompt.ts'
 import type { GitPromptConfig } from './prompt.ts'
 
 /** Plugin configuration. */
-export interface Config extends GitPromptConfig, WorktreeToolConfig {
+export interface Config extends GitPromptConfig {
   /** `ctx.subagents` provider name for review reviewers (default `spawn`). */
   reviewProvider?: string
   /** Cap on parallel review reviewers (default 4). */
@@ -49,7 +48,6 @@ export type { CommitToolConfig, CommitAnalysisValue, CommitApplyValue } from './
 export { applyReviewTool } from './review.ts'
 export type { ReviewToolConfig, SliceResult } from './review.ts'
 export { applyWorktreeTool } from './worktree.ts'
-export type { WorktreeToolConfig } from './worktree.ts'
 
 /** Cordis plugin name for loader diagnostics. */
 export const name = 'tool-git'
@@ -70,20 +68,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     ...config.maxReviewers !== undefined ? { maxReviewers: config.maxReviewers } : {},
     ...config.maxReviewerDiffChars !== undefined ? { maxReviewerDiffChars: config.maxReviewerDiffChars } : {},
   })
-  applyWorktreeTool(ctx, {
-    ...config.worktreeRoot !== undefined ? { worktreeRoot: config.worktreeRoot } : {},
-    ...config.worktreeBaseBranch !== undefined ? { worktreeBaseBranch: config.worktreeBaseBranch } : {},
-    ...config.worktreeFetchBeforeAcquire !== undefined ? { worktreeFetchBeforeAcquire: config.worktreeFetchBeforeAcquire } : {},
-    ...config.worktreeLockWaitMs !== undefined ? { worktreeLockWaitMs: config.worktreeLockWaitMs } : {},
-    ...config.worktreeMaxSlots !== undefined ? { worktreeMaxSlots: config.worktreeMaxSlots } : {},
-    ...config.worktreeAutoPrune !== undefined ? { worktreeAutoPrune: config.worktreeAutoPrune } : {},
-    ...config.worktreeMaxIdleMs !== undefined ? { worktreeMaxIdleMs: config.worktreeMaxIdleMs } : {},
-    ...config.worktreeCoW !== undefined ? { worktreeCoW: config.worktreeCoW } : {},
-    ...config.worktreeCoWShare !== undefined ? { worktreeCoWShare: config.worktreeCoWShare } : {},
-    ...config.worktreeCoWWarmIntervalMs !== undefined
-      ? { worktreeCoWWarmIntervalMs: config.worktreeCoWWarmIntervalMs }
-      : {},
-  })
+  applyWorktreeTool(ctx)
   ctx.systemPrompt.section(buildGitPromptSection(config))
 }
 

@@ -1,8 +1,8 @@
 # @hy-sde-org/dsh-git
 
-Host-plane `ctx.git` service for the DeepSeek Harness: a stateless, thin
-wrapper around the `git` CLI through the `ctx.subprocess` seam, plus the
-diff-parsing primitives and split-commit execution verbs the model-facing
+Host-plane `ctx.git` service for the DeepSeek Harness: a thin wrapper around
+the `git` CLI through the `ctx.subprocess` seam, configured pooled-worktree
+operations, and the diff-parsing and split-commit primitives the model-facing
 tools need. Consumed by `@hy-sde-org/dsh-tool-git`; never called by the model
 directly.
 
@@ -15,10 +15,10 @@ directly.
 - `vcs` — TS contract port of omp's native `pi-vcs` surface (error taxonomy,
   repo discovery, newline-safe `joinPatches`, HEAD stat-poll `watch`).
 - `withRepoLock` — in-process per-repository mutation queue (`repo-lock`).
-- `acquireWorktree` / `releaseWorktree` / `listWorktrees` /
-  `verifyWorktrees` / `sweepWorktrees` / `pruneWorktrees` /
-  `destroyWorktree` — a durable-lease worktree pool with persisted lifecycle
-  phases, idle-slot sweeping, and dry-run safety (`worktree`). New slots use
+- `ctx.git.worktrees` — configured `acquire` / `acquireOwned` / `release` /
+  `list` / `verify` / `sweep` / `prune` / `destroy` operations over one
+  durable-lease pool. `acquireOwned` atomically adopts a stable owner across
+  restarts while preserving the pool's random lease id. New slots use
   copy-on-write filesystem clones by default when APFS clonefile or Linux
   reflink support is available; `worktreeCoWShare` can warm gitignored
   directories into the shared template.
@@ -27,10 +27,25 @@ directly.
   length rules).
 - `apply(ctx, config)` registers `ctx.git` (subprocess seam required).
 
-Port of omp (oh-my-pi)'s git layer — see LICENSE. The
-service owns no durable state and shells out per call, so one host instance
-serves every session; which repo the tools act on comes from the calling
-agent's session cwd at call time.
+Port of omp (oh-my-pi)'s git layer — see LICENSE. One host instance serves
+every Session; pooled-worktree state remains on disk under the configured root,
+while each calling agent's Session cwd selects the repository.
+
+## Worktree configuration
+
+Configure the host Git row once under `config.worktrees`. The model-facing tool
+has no pool settings, so tools and orchestration always use the same root,
+branch, fetch, lock, capacity, sweep, and CoW policy:
+
+```yaml
+- name: '@hy-sde-org/dsh-git'
+  config:
+    worktrees:
+      root: ~/.treehouse
+      baseBranch: main
+      maxSlots: 8
+      autoPrune: true
+```
 
 ## Install & mount
 

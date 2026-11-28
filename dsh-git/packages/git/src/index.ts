@@ -1,12 +1,11 @@
 /**
  * Agentic git plumbing for the DeepSeek Harness: `ctx.git`, a host-plane git
- * CLI service (diff capture/parsing, status, hunk staging, commit/push/log)
- * that the commit and review tools in `@hy-sde-org/dsh-tool-git` resolve.
+ * CLI service with configured pooled-worktree operations that the commit,
+ * review, and worktree tools in `@hy-sde-org/dsh-tool-git` resolve.
  *
- * Port of omp (oh-my-pi)'s git layer — see LICENSE. The
- * service is stateless per call, so it lives in the base bundle like
- * `ctx.memory` / `ctx.internalUrls`; session-scoped concerns (which repo the
- * tools act on) come from the calling agent's session cwd at call time.
+ * Port of omp (oh-my-pi)'s git layer — see LICENSE. One service instance lives
+ * in the base bundle and serves every Session; repository selection still
+ * comes from each calling agent's cwd.
  * @module @hy-sde-org/dsh-git
  */
 
@@ -36,10 +35,10 @@ declare module '@deepseek-ai/cordis' {
 export { GitCommandError } from './service.ts'
 
 /**
- * Register `ctx.git`. Host-plane row: the service owns no durable state and
- * shells out per call, so one instance across sessions is correct.
+ * Register `ctx.git`. One host-plane instance owns shared worktree settings
+ * and serves every Session.
  * @param ctx - the host or agent-plane context (needs the `subprocess` seam).
- * @param config - service configuration (git path, timeouts, caps).
+ * @param config - service configuration, including pooled-worktree settings.
  */
 export function apply(ctx: Context, config: Config = {}): void {
   new GitService(ctx, config)

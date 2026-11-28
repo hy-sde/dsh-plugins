@@ -17,13 +17,8 @@ import { Context } from '@deepseek-ai/cordis'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import { GitService } from '../src/service.ts'
 import { canClone } from '../src/cow.ts'
-import {
-  acquireWorktree,
-  releaseWorktree,
-  listWorktrees,
-  destroyWorktree,
-  resolveWorktreePoolRoot,
-} from '../src/worktree.ts'
+import { GitWorktrees, resolveWorktreePoolRoot } from '../src/worktree.ts'
+import type { AcquireOptions, WorktreeSettings } from '../src/worktree.ts'
 
 interface Fixture {
   dir: string
@@ -96,6 +91,60 @@ function templateDir(pool: string, dir: string): string {
   // The engine pools one repo at <root>/<repo>-<hash6>; the template lives
   // inside that per-repo pool, not directly under the settings root.
   return join(resolveWorktreePoolRoot({ root: pool }, dir), '.template', basename(dir))
+}
+
+async function acquireWorktree(
+  git: GitService,
+  cwd: string,
+  settings: WorktreeSettings,
+  options: AcquireOptions = {},
+) {
+  return await new GitWorktrees(git, settings).acquire(cwd, options)
+}
+
+function releaseWorktree(
+  git: GitService,
+  cwd: string,
+  lease: { path: string; leaseId: string },
+  options: { settings?: WorktreeSettings; force?: boolean; signal?: AbortSignal } = {},
+) {
+  return new GitWorktrees(git, options.settings).release(cwd, lease, {
+    ...options.force !== undefined ? { force: options.force } : {},
+    ...options.signal !== undefined ? { signal: options.signal } : {},
+  })
+}
+
+function listWorktrees(
+  git: GitService,
+  cwd: string,
+  options: { settings?: WorktreeSettings; signal?: AbortSignal } = {},
+) {
+  return new GitWorktrees(git, options.settings).list(cwd, {
+    ...options.signal !== undefined ? { signal: options.signal } : {},
+  })
+}
+
+function destroyWorktree(
+  git: GitService,
+  cwd: string,
+  options: {
+    name?: string
+    path?: string
+    yes?: boolean
+    includeLeased?: boolean
+    includeUnlanded?: boolean
+    settings?: WorktreeSettings
+    signal?: AbortSignal
+  },
+) {
+  return new GitWorktrees(git, options.settings).destroy(cwd, {
+    ...options.name !== undefined ? { name: options.name } : {},
+    ...options.path !== undefined ? { path: options.path } : {},
+    ...options.yes !== undefined ? { yes: options.yes } : {},
+    ...options.includeLeased !== undefined ? { includeLeased: options.includeLeased } : {},
+    ...options.includeUnlanded !== undefined ? { includeUnlanded: options.includeUnlanded } : {},
+    ...options.signal !== undefined ? { signal: options.signal } : {},
+  })
 }
 
 async function expectCleanWorktree(git: GitService, path: string): Promise<void> {

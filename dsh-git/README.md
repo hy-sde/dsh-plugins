@@ -92,6 +92,27 @@ dsh --version
   template. Pass the lease `path` as a subagent task's workspace and
   `release` when it settles.
 
+### Worktree configuration migration
+
+Pool configuration is owned once by the host `@hy-sde-org/dsh-git` row. Move
+the former flat `@hy-sde-org/dsh-tool-git` keys under `config.worktrees` and
+remove them from the tool row:
+
+```yaml
+- name: '@hy-sde-org/dsh-git'
+  config:
+    worktrees:
+      root: /path/to/pools
+      baseBranch: main
+      maxSlots: 8
+- name: '@hy-sde-org/dsh-tool-git'
+```
+
+Programmatic pool consumers use `ctx.git.worktrees`; use
+`acquireOwned(cwd, { ownerKey: WorktreeOwnerKey(...) })` for atomic
+restart-safe adoption. The returned `leaseId` is still the pool's random
+durable lease id.
+
 ## Install
 
 ### Direct from npm (published)

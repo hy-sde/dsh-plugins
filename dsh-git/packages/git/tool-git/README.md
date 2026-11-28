@@ -33,16 +33,12 @@ as a preset row (`inject` = tools, systemPrompt, git) and resolves the host
 
 ## Worktree configuration
 
-- `worktreeRoot`, `worktreeBaseBranch`, `worktreeFetchBeforeAcquire`, and
-  `worktreeLockWaitMs` control the pool location, cut base, fetch, and lock.
-- `worktreeMaxSlots`, `worktreeAutoPrune`, and `worktreeMaxIdleMs` control
-  capacity and the acquire-time idle-slot sweep.
-- `worktreeCoW` defaults to `auto`; use `off` to force plain
-  `git worktree add`. `DSH_WORKTREE_COW=0` also disables CoW cutting.
-- `worktreeCoWShare` names gitignored repository-relative directories to
-  warm into the persistent template, and `worktreeCoWWarmIntervalMs`
-  controls their minimum refresh interval. Tracked or symlinked directories
-  are never warmed.
+Pool configuration belongs to the host `@hy-sde-org/dsh-git` row under
+`config.worktrees`; this tool has no pool settings. Available nested fields are
+`root`, `baseBranch`, `fetchBeforeAcquire`, `lockWaitMs`, `maxSlots`,
+`autoPrune`, `maxIdleMs`, `worktreeCoW`, `worktreeCoWShare`, and
+`worktreeCoWWarmIntervalMs`. One host-owned configuration prevents tools and
+orchestration from resolving different pools.
 
 ## Install & mount
 

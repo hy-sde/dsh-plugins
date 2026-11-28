@@ -68,8 +68,8 @@ beforeAll(async () => {
   await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(LocalSubprocessRuntime)
-  await ctx.plugin(Git)
-  await ctx.plugin(toolGitPackage, { worktreeRoot: pool })
+  await ctx.plugin(Git, { worktrees: { root: pool } })
+  await ctx.plugin(toolGitPackage)
 })
 
 afterAll(async () => {

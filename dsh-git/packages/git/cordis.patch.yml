@@ -1,9 +1,9 @@
 # @hy-sde-org/dsh-git — install surface for agentic git plumbing.
 #
-# The `ctx.git` SERVICE is host-plane: it is a stateless git CLI wrapper
-# (diff capture/parsing, hunk staging, commit/push/log over the subprocess
-# seam) with no durable state, so one instance across sessions is correct —
-# this bundle inserts one row into the profile's base composition. The
+# The `ctx.git` SERVICE is host-plane: it owns git CLI operations and one
+# configured pooled-worktree namespace whose durable state remains under the
+# configured root, so one instance across Sessions is correct. This bundle
+# inserts one row into the profile's base composition. The
 # model-facing commit/commit_apply/review tools live in
 # @hy-sde-org/dsh-tool-git and mount at the AGENT plane from a user agent
 # preset (they resolve this host instance) — see examples/agent-preset/ in

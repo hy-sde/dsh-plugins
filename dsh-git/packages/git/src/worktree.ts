@@ -52,6 +52,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { mkdir, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
 import { writeFileAtomic, withFileLock } from '@deepseek-ai/dsh-atomic-write'
+import { brandString, type Branded } from '@deepseek-ai/dsh-brand'
 import type { GitService } from './service.ts'
 import { withRepoLock } from './repo-lock.ts'
 import { canClone, CowPostCheckoutError, normalizeCowSharePath, populateCowWorktree, refreshTemplate } from './cow.ts'
@@ -65,9 +66,11 @@ export type WorktreeErrorCode =
   | 'UnknownWorktree'
   | 'DirtyWorktree'
   | 'UnlandedWorktree'
+  | 'DamagedWorktree'
   | 'LeasedWorktree'
   | 'GitFailed'
   | 'InvalidSettings'
+  | 'OwnerConflict'
   | 'MaxSlots'
 
 /** A typed worktree-pool failure: semantic codes for the tool layer to branch on. */
@@ -84,14 +87,14 @@ export class WorktreeError extends Error {
   }
 }
 
-/** Pool-level settings (shareable as a tool config row). */
+/** Shared pool settings owned by {@link GitWorktrees}. */
 export interface WorktreeSettings {
   /**
    * Pool root directory holding one sub-directory per repository
    * (default `~/.treehouse`). Treated as a literal path — unlike treehouse it
    * is not treated as the parent of a `.treehouse` directory (documented
-   * deviation D4; keep it explicit so an operator can point both tools at the
-   * same root if interop ever matters).
+   * deviation D4; keep it explicit so every pool consumer shares the same
+   * root).
    */
   root?: string
   /**
@@ -105,15 +108,16 @@ export interface WorktreeSettings {
   lockWaitMs?: number
   /**
    * Cap on total pooled slots for one repository (default 0 = unlimited).
-   * `acquireWorktree` still reuses a provably-idle slot when the cap is
-   * reached; it refuses to CUT a new slot and fails with code `MaxSlots`,
-   * leaving release/prune/destroy (or raising the cap) as the fix.
+   * {@link GitWorktrees.acquire} still reuses a provably idle slot when the
+   * cap is reached; it refuses to cut a new slot and fails with code
+   * `MaxSlots`, leaving release/prune/destroy (or raising the cap) as the fix.
    */
   maxSlots?: number
   /**
-   * Auto-sweep parked slots during `acquireWorktree` (default true): evict
-   * parked slots idle past `maxIdleMs` after re-probing clean+merged, and
-   * delete their merged pool-owned cut-branches. See {@link sweepWorktrees}.
+   * Auto-sweep parked slots during {@link GitWorktrees.acquire} (default
+   * true): evict parked slots idle past `maxIdleMs` after re-probing
+   * clean+merged, and delete their merged pool-owned cut-branches. See
+   * {@link GitWorktrees.sweep}.
    */
   autoPrune?: boolean
   /** Max ms a parked slot may sit idle before the auto-sweep may evict it (default 7 days). */
@@ -156,6 +160,19 @@ export function validateWorktreeSettings(settings: WorktreeSettings): void {
   }
 }
 
+/** Stable owner identity used to adopt one durable pool lease across restarts. */
+export type WorktreeOwnerKey = Branded<'WorktreeOwnerKey'>
+
+/**
+ * Brand one caller-owned durable lease identity.
+ * @param value - stable non-empty owner key.
+ * @returns the same string with the worktree-owner brand.
+ */
+export function WorktreeOwnerKey(value: string): WorktreeOwnerKey {
+  if (value.length === 0) fail('InvalidSettings', 'worktree owner key must not be empty')
+  return brandString<WorktreeOwnerKey>(value)
+}
+
 /** Per-acquire options. */
 export interface AcquireOptions {
   /**
@@ -172,6 +189,12 @@ export interface AcquireOptions {
   /** Skip the origin fetch even when `settings.fetchBeforeAcquire` is true. */
   noFetch?: boolean
   signal?: AbortSignal
+}
+
+/** Options for idempotent owner-key acquisition. */
+export interface AcquireOwnedOptions extends AcquireOptions {
+  /** Stable caller identity whose existing valid lease is returned atomically. */
+  ownerKey: WorktreeOwnerKey
 }
 
 /** A completed lease acquisition (the caller's durable ownership record). */
@@ -206,6 +229,8 @@ export interface WorktreeStatus {
   leaseId?: string
   leaseHolder?: string
   leasedAt?: string
+  /** Stable restart-safe owner identity, when acquired through owner-key adoption. */
+  ownerKey?: WorktreeOwnerKey
   baseBranch: string
   /** The named branch this slot was cut at (D1), when any. */
   branch?: string
@@ -322,6 +347,8 @@ export interface WorktreeStateEntry {
   leaseId?: string
   leaseHolder?: string
   leasedAt?: string
+  /** Stable restart-safe owner identity; retained on damage to block unsafe reallocation. */
+  ownerKey?: WorktreeOwnerKey
   /** Explicit cut branch only (treehouse parity); empty for inferred. */
   baseBranch: string
   /** Named branch this slot was cut at (D1). */
@@ -460,6 +487,9 @@ function normalizeEntry(item: unknown): WorktreeStateEntry | null {
   if (typeof raw.path !== 'string' || raw.path.length === 0) return null
   if (typeof raw.createdAt !== 'string' || raw.createdAt.length === 0) return null
   if (typeof raw.baseBranch !== 'string') return null
+  const ownerKey = typeof raw.ownerKey === 'string' && raw.ownerKey.length > 0
+    ? WorktreeOwnerKey(raw.ownerKey)
+    : undefined
   const leaseId = typeof raw.leaseId === 'string' && raw.leaseId.length > 0 ? raw.leaseId : undefined
   let phase: WorktreePhase
   if (raw.phase === 'parked' || raw.phase === 'leased' || raw.phase === 'damaged') {
@@ -492,6 +522,7 @@ function normalizeEntry(item: unknown): WorktreeStateEntry | null {
     ...(phase === 'leased' && leaseId !== undefined ? { leaseId } : {}),
     ...(phase === 'leased' && typeof raw.leaseHolder === 'string' && raw.leaseHolder.length > 0 ? { leaseHolder: raw.leaseHolder } : {}),
     ...(phase === 'leased' && typeof raw.leasedAt === 'string' && raw.leasedAt.length > 0 ? { leasedAt: raw.leasedAt } : {}),
+    ...ownerKey !== undefined && (phase === 'leased' || phase === 'damaged') ? { ownerKey } : {},
     ...(phase === 'parked' && typeof raw.parkedAt === 'string' && raw.parkedAt.length > 0
       && !Number.isNaN(Date.parse(raw.parkedAt)) ? { parkedAt: raw.parkedAt } : {}),
   }
@@ -538,7 +569,14 @@ function parkEntry(entry: WorktreeStateEntry, carriedParkedAt?: string): Worktre
 /** Phase transition to `leased`: records the lease identity, drops any cause. */
 function leaseEntry(
   entry: WorktreeStateEntry,
-  lease: { id: string; holder: string; at: string; baseBranch: string; branch?: string },
+  lease: {
+    id: string
+    holder: string
+    at: string
+    baseBranch: string
+    branch?: string
+    ownerKey?: WorktreeOwnerKey
+  },
 ): WorktreeStateEntry {
   return {
     name: entry.name,
@@ -550,6 +588,7 @@ function leaseEntry(
     leaseId: lease.id,
     leaseHolder: lease.holder,
     leasedAt: lease.at,
+    ...lease.ownerKey !== undefined ? { ownerKey: lease.ownerKey } : {},
   }
 }
 
@@ -563,6 +602,7 @@ function damageEntry(entry: WorktreeStateEntry, cause: WorktreeDamageCause): Wor
     cause,
     baseBranch: entry.baseBranch,
     ...entry.branch !== undefined ? { branch: entry.branch } : {},
+    ...entry.ownerKey !== undefined ? { ownerKey: entry.ownerKey } : {},
   }
 }
 
@@ -702,6 +742,8 @@ function poolRootFromLeasePath(worktreePath: string): string {
 
 /* ── acquire ───────────────────────────────────────────────────────────── */
 
+type InternalAcquireOptions = AcquireOptions & { ownerKey?: WorktreeOwnerKey }
+
 /**
  * Acquire a durable lease on one clean worktree slot. A parked candidate is
  * re-probed before reuse — clean (`--untracked-files=all`), HEAD merged into
@@ -724,11 +766,11 @@ function poolRootFromLeasePath(worktreePath: string): string {
  * @param options - per-acquire options (named branch, base, holder, noFetch, signal).
  * @returns the lease.
  */
-export async function acquireWorktree(
+async function acquireWorktree(
   git: GitService,
   cwd: string,
   settings: WorktreeSettings = {},
-  options: AcquireOptions = {},
+  options: InternalAcquireOptions = {},
 ): Promise<WorktreeLease> {
   abortGuard(options.signal)
   validateWorktreeSettings(settings)
@@ -736,27 +778,75 @@ export async function acquireWorktree(
   const poolRoot = resolveWorktreePoolRoot(settings, repoRoot)
   await mkdir(poolRoot, { recursive: true })
 
-  const target = await resolveTarget(git, repoRoot, options.base, settings, options.signal)
-
   return withFileLock(
     stateFilePath(poolRoot),
     async () => {
-      // Serialize git mutations against other in-process callers of this repo.
       return withRepoLock(repoRoot, async () => {
+        const { state } = await loadState(git, repoRoot, poolRoot, options.signal)
+        let entries = state.worktrees
+        const ownerKey = options.ownerKey
+        if (ownerKey !== undefined) {
+          const key = String(ownerKey)
+          const direct = entries.filter(entry => entry.ownerKey === ownerKey)
+          const legacyClaims = entries.filter(entry =>
+            entry.ownerKey === undefined
+            && entry.phase === 'leased'
+            && (entry.leaseHolder === key || entry.branch === key))
+          const legacyExact = legacyClaims.filter(entry =>
+            entry.leaseHolder === key && entry.branch === key)
+          if (direct.length > 1 || legacyExact.length > 1 || direct.length + legacyExact.length > 1) {
+            fail('OwnerConflict', `worktree owner ${key} resolves to multiple pool slots; inspect ${poolRoot}`, poolRoot)
+          }
+          if (legacyClaims.length !== legacyExact.length) {
+            fail('OwnerConflict', `worktree owner ${key} conflicts with legacy branch or holder state; inspect ${poolRoot}`, poolRoot)
+          }
+          const owned = direct[0] ?? legacyExact[0]
+          if (owned !== undefined) {
+            if (owned.phase === 'damaged') {
+              fail('DamagedWorktree', `worktree owner ${key} is bound to damaged slot ${owned.path}; repair and verify or destroy it`, owned.path)
+            }
+            if (owned.phase !== 'leased' || owned.leaseId === undefined
+              || owned.leaseHolder === undefined || owned.leasedAt === undefined) {
+              fail('OwnerConflict', `worktree owner ${key} has incomplete lease state at ${owned.path}; inspect ${poolRoot}`, owned.path)
+            }
+            if (options.branch !== undefined && owned.branch !== options.branch) {
+              fail('OwnerConflict', `worktree owner ${key} is already bound to branch ${owned.branch ?? '(detached)'}`, owned.path)
+            }
+            if (options.base !== undefined && owned.baseBranch !== options.base) {
+              fail('OwnerConflict', `worktree owner ${key} is already bound to base ${owned.baseBranch}`, owned.path)
+            }
+            if (!(await exists(owned.path))) {
+              const damaged = damageEntry({ ...owned, ownerKey }, 'missing')
+              state.worktrees = entries.map(entry => entry.path === owned.path ? damaged : entry)
+              await writeFileAtomic(stateFilePath(poolRoot), serializeState(state), { mode: 0o600 })
+              fail('DamagedWorktree', `worktree owner ${key} is bound to missing slot ${owned.path}; destroy the damaged slot before retrying`, owned.path)
+            }
+            if (owned.ownerKey === undefined) {
+              const adopted = { ...owned, ownerKey }
+              state.worktrees = entries.map(entry => entry.path === owned.path ? adopted : entry)
+              await writeFileAtomic(stateFilePath(poolRoot), serializeState(state), { mode: 0o600 })
+              entries = state.worktrees
+            }
+            return {
+              path: owned.path,
+              leaseId: owned.leaseId,
+              leaseHolder: owned.leaseHolder,
+              leasedAt: owned.leasedAt,
+              baseBranch: owned.baseBranch,
+              ...owned.branch !== undefined ? { branch: owned.branch } : {},
+            }
+          }
+        }
+
         if (settings.fetchBeforeAcquire !== false && options.noFetch !== true) {
           const remote = await gitMaybe(git, ['remote', 'get-url', 'origin'], repoRoot, options.signal)
           if (remote.ok) {
             await gitChecked(git, ['fetch', 'origin'], repoRoot, options.signal)
           }
         }
-
-        const { state } = await loadState(git, repoRoot, poolRoot, options.signal)
-        let entries = state.worktrees
+        const target = await resolveTarget(git, repoRoot, options.base, settings, options.signal)
         let sweep: WorktreeSweepResult | undefined
         if (settings.autoPrune !== false) {
-          // Auto-prune (terminal state): evict parked slots idle past the TTL
-          // before choosing, so eviction also frees cap room. Persist at once —
-          // a later throw (MaxSlots) must not lose the sweep.
           const swept = await sweepPoolEntries(git, repoRoot, entries, {
             maxIdleMs: settings.maxIdleMs ?? DEFAULT_MAX_IDLE_MS,
             now: Date.now(),
@@ -771,10 +861,6 @@ export async function acquireWorktree(
           if (!sweepResultIsEmpty(swept.result)) sweep = swept.result
         }
         const branch = options.branch
-
-        // A reusable slot is a PARKED slot: released after the clean+merge
-        // checks passed, and cut at the matching branch when a named branch
-        // is requested (D5).
         const reusable = entries.find((entry) => {
           if (entry.phase !== 'parked') return false
           if (branch !== undefined && entry.branch !== branch) return false
@@ -783,7 +869,6 @@ export async function acquireWorktree(
 
         const atCap = settings.maxSlots !== undefined && settings.maxSlots > 0
           && entries.length >= settings.maxSlots
-        // A cap limits NEW slots only: proven reuse is always allowed.
         const cutNew = (): Promise<WorktreeStateEntry> => {
           if (atCap) {
             throw new WorktreeError(
@@ -801,11 +886,8 @@ export async function acquireWorktree(
           const merged = await isMergedInto(git, reusable.path, target, options.signal)
           const present = await exists(reusable.path)
           if (clean && merged && present) {
-            // Proven reusable: park it at the target, then lease it below.
             entry = await reuseSlot(git, reusable, target, branch, options.signal)
           } else {
-            // The parked slot no longer satisfies the park invariant (external
-            // mutation): record the damage so status reflects it, then cut fresh.
             const cause: WorktreeDamageCause = !present ? 'missing' : !clean ? 'dirty' : 'unmerged'
             state.worktrees = state.worktrees.map(item => item.path === reusable.path ? damageEntry(item, cause) : item)
             await writeFileAtomic(stateFilePath(poolRoot), serializeState(state), { mode: 0o600 })
@@ -823,6 +905,7 @@ export async function acquireWorktree(
           at: leasedAt,
           baseBranch: options.base ?? settings.baseBranch ?? target,
           ...branch !== undefined ? { branch } : {},
+          ...ownerKey !== undefined ? { ownerKey } : {},
         })
         state.worktrees = [
           ...state.worktrees.filter(item => !(item.name === updated.name && item.path === updated.path)),
@@ -983,7 +1066,7 @@ function makeEntry(slot: number, path: string, branch: string | undefined): Work
  * @param lease - the exact lease to release (`path` + `leaseId` from {@link acquireWorktree}).
  * @param options - `force`, `settings` (root), `signal`.
  */
-export async function releaseWorktree(
+async function releaseWorktree(
   git: GitService,
   cwd: string,
   lease: { path: string; leaseId: string },
@@ -1050,7 +1133,7 @@ export async function releaseWorktree(
  * resolution plus the corrupt-state recovery sweep. `exists` is a filesystem
  * stat, and a slot whose directory is gone reports `damaged` from that fact.
  */
-export async function listWorktrees(
+async function listWorktrees(
   git: GitService,
   cwd: string,
   options: { settings?: WorktreeSettings; signal?: AbortSignal } = {},
@@ -1083,6 +1166,7 @@ export async function listWorktrees(
       ...entry.leaseId !== undefined ? { leaseId: entry.leaseId } : {},
       ...entry.leaseHolder !== undefined ? { leaseHolder: entry.leaseHolder } : {},
       ...entry.leasedAt !== undefined ? { leasedAt: entry.leasedAt } : {},
+      ...entry.ownerKey !== undefined ? { ownerKey: entry.ownerKey } : {},
       baseBranch: entry.baseBranch,
       ...entry.branch !== undefined ? { branch: entry.branch } : {},
       ...entry.parkedAt !== undefined ? { parkedAt: entry.parkedAt } : {},
@@ -1111,7 +1195,7 @@ export async function listWorktrees(
  *   `signal` aborts before the work starts.
  * @returns the refreshed statuses (same shape as {@link listWorktrees}).
  */
-export async function verifyWorktrees(
+async function verifyWorktrees(
   git: GitService,
   cwd: string,
   options: { settings?: WorktreeSettings; signal?: AbortSignal } = {},
@@ -1164,7 +1248,7 @@ export async function verifyWorktrees(
  * pool. `all` sweeps every pool under the configured root. Dry-run unless
  * `yes`.
  */
-export async function pruneWorktrees(
+async function pruneWorktrees(
   git: GitService,
   cwd: string,
   options: { yes?: boolean; all?: boolean; settings?: WorktreeSettings; signal?: AbortSignal } = {},
@@ -1382,7 +1466,7 @@ async function sweepPoolEntries(
  *   override, `signal`.
  * @returns what the sweep did (evictions, refusals, branch outcomes).
  */
-export async function sweepWorktrees(
+async function sweepWorktrees(
   git: GitService,
   cwd: string,
   options: { settings?: WorktreeSettings; maxIdleMs?: number; signal?: AbortSignal } = {},
@@ -1419,7 +1503,7 @@ export async function sweepWorktrees(
  * unlanded case. Unlike status reads, the destructive path keeps its live
  * clean/merge probes as the last data-loss guard.
  */
-export async function destroyWorktree(
+async function destroyWorktree(
   git: GitService,
   cwd: string,
   options: {
@@ -1472,4 +1556,153 @@ export async function destroyWorktree(
     }),
     { waitMs: 30_000 },
   )
+}
+
+/**
+ * Configured pooled-worktree operations owned by one {@link GitService}.
+ *
+ * Consumers receive this namespace from `ctx.git.worktrees`; settings are
+ * resolved once when the Git plugin loads rather than supplied per operation.
+ */
+export class GitWorktrees {
+  private readonly settings: WorktreeSettings
+
+  /**
+   * Create one configured namespace.
+   * @param git - owning Git service.
+   * @param settings - validated pool settings.
+   */
+  constructor(
+    private readonly git: GitService,
+    settings: WorktreeSettings = {},
+  ) {
+    validateWorktreeSettings(settings)
+    this.settings = {
+      ...settings,
+      ...settings.worktreeCoWShare !== undefined ? { worktreeCoWShare: [...settings.worktreeCoWShare] } : {},
+    }
+  }
+
+  /**
+   * Resolve the primary checkout of the repository containing `cwd`.
+   * @param cwd - any checkout of the repository.
+   * @param signal - optional cancellation signal.
+   * @returns the primary checkout path.
+   */
+  repoRoot(cwd: string, signal?: AbortSignal): Promise<string> {
+    return primaryRepoRoot(this.git, cwd, signal)
+  }
+
+  /**
+   * Resolve this service's pool directory for one primary checkout.
+   * @param primaryRoot - canonical primary checkout path.
+   * @returns the configured repository-specific pool path.
+   */
+  poolRoot(primaryRoot: string): string {
+    return resolveWorktreePoolRoot(this.settings, primaryRoot)
+  }
+
+  /**
+   * Acquire one new or reusable durable lease.
+   * @param cwd - any checkout of the repository.
+   * @param options - branch, base, holder, fetch, and cancellation options.
+   * @returns the persisted random lease.
+   */
+  acquire(cwd: string, options: AcquireOptions = {}): Promise<WorktreeLease> {
+    return acquireWorktree(this.git, cwd, this.settings, options)
+  }
+
+  /**
+   * Atomically return an owner's existing valid lease or acquire one.
+   * @param cwd - any checkout of the repository.
+   * @param options - stable owner identity plus ordinary acquisition options.
+   * @returns the persisted random lease, unchanged across idempotent retries.
+   */
+  acquireOwned(cwd: string, options: AcquireOwnedOptions): Promise<WorktreeLease> {
+    return acquireWorktree(this.git, cwd, this.settings, {
+      ...options,
+      holder: options.holder ?? String(options.ownerKey),
+    })
+  }
+
+  /**
+   * Release one exact durable lease.
+   * @param cwd - any checkout of the repository.
+   * @param lease - path and random lease id returned by acquisition.
+   * @param options - force and cancellation options.
+   * @returns the park or damage result.
+   */
+  release(
+    cwd: string,
+    lease: { path: string; leaseId: string },
+    options: { force?: boolean; signal?: AbortSignal } = {},
+  ): Promise<WorktreeReleaseResult> {
+    return releaseWorktree(this.git, cwd, lease, { ...options, settings: this.settings })
+  }
+
+  /**
+   * Read persisted pool status without probing every checkout.
+   * @param cwd - any checkout of the repository.
+   * @param options - cancellation options.
+   * @returns persisted statuses with directory-presence damage applied.
+   */
+  list(cwd: string, options: { signal?: AbortSignal } = {}): Promise<WorktreeStatus[]> {
+    return listWorktrees(this.git, cwd, { ...options, settings: this.settings })
+  }
+
+  /**
+   * Re-probe every non-leased slot and persist refreshed phases.
+   * @param cwd - any checkout of the repository.
+   * @param options - cancellation options.
+   * @returns refreshed statuses.
+   */
+  verify(cwd: string, options: { signal?: AbortSignal } = {}): Promise<WorktreeStatus[]> {
+    return verifyWorktrees(this.git, cwd, { ...options, settings: this.settings })
+  }
+
+  /**
+   * Preview or remove eligible parked slots.
+   * @param cwd - any checkout of the repository.
+   * @param options - confirmation, all-pool, and cancellation options.
+   * @returns prune actions and skips.
+   */
+  prune(
+    cwd: string,
+    options: { yes?: boolean; all?: boolean; signal?: AbortSignal } = {},
+  ): Promise<WorktreePruneResult> {
+    return pruneWorktrees(this.git, cwd, { ...options, settings: this.settings })
+  }
+
+  /**
+   * Evict parked slots older than the configured or supplied TTL.
+   * @param cwd - any checkout of the repository.
+   * @param options - TTL override and cancellation options.
+   * @returns sweep actions and skips.
+   */
+  sweep(
+    cwd: string,
+    options: { maxIdleMs?: number; signal?: AbortSignal } = {},
+  ): Promise<WorktreeSweepResult> {
+    return sweepWorktrees(this.git, cwd, { ...options, settings: this.settings })
+  }
+
+  /**
+   * Preview or destroy one selected slot.
+   * @param cwd - any checkout of the repository.
+   * @param options - selector, confirmation, override, and cancellation options.
+   * @returns destruction outcome.
+   */
+  destroy(
+    cwd: string,
+    options: {
+      name?: string
+      path?: string
+      yes?: boolean
+      includeLeased?: boolean
+      includeUnlanded?: boolean
+      signal?: AbortSignal
+    },
+  ): Promise<WorktreeDestroyResult> {
+    return destroyWorktree(this.git, cwd, { ...options, settings: this.settings })
+  }
 }

@@ -16,16 +16,11 @@ import { Context } from '@deepseek-ai/cordis'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import { GitService } from '../src/service.ts'
 import {
-  acquireWorktree as acquireEngineWorktree,
-  releaseWorktree,
-  listWorktrees,
-  verifyWorktrees,
-  pruneWorktrees,
-  sweepWorktrees,
-  destroyWorktree,
+  GitWorktrees,
   primaryRepoRoot,
   resolveWorktreePoolRoot,
   WorktreeError,
+  WorktreeOwnerKey,
 } from '../src/worktree.ts'
 import type { AcquireOptions, WorktreeLease, WorktreeSettings } from '../src/worktree.ts'
 
@@ -47,13 +42,95 @@ afterEach(async () => {
 
 // Core pool scenarios pin the plain cut path; cow.spec.ts owns the additional
 // clone/template behavior without multiplying every integration test's setup.
+function pool(git: GitService, settings: WorktreeSettings = {}): GitWorktrees {
+  return new GitWorktrees(git, settings)
+}
+
 function acquireWorktree(
   git: GitService,
   cwd: string,
   settings: WorktreeSettings = {},
   options: AcquireOptions = {},
 ): Promise<WorktreeLease> {
-  return acquireEngineWorktree(git, cwd, { worktreeCoW: 'off', ...settings }, options)
+  return pool(git, { worktreeCoW: 'off', ...settings }).acquire(cwd, options)
+}
+
+function releaseWorktree(
+  git: GitService,
+  cwd: string,
+  lease: { path: string; leaseId: string },
+  options: { force?: boolean; settings?: WorktreeSettings; signal?: AbortSignal } = {},
+) {
+  return pool(git, options.settings).release(cwd, lease, {
+    ...options.force !== undefined ? { force: options.force } : {},
+    ...options.signal !== undefined ? { signal: options.signal } : {},
+  })
+}
+
+function listWorktrees(
+  git: GitService,
+  cwd: string,
+  options: { settings?: WorktreeSettings; signal?: AbortSignal } = {},
+) {
+  return pool(git, options.settings).list(cwd, {
+    ...options.signal !== undefined ? { signal: options.signal } : {},
+  })
+}
+
+function verifyWorktrees(
+  git: GitService,
+  cwd: string,
+  options: { settings?: WorktreeSettings; signal?: AbortSignal } = {},
+) {
+  return pool(git, options.settings).verify(cwd, {
+    ...options.signal !== undefined ? { signal: options.signal } : {},
+  })
+}
+
+function pruneWorktrees(
+  git: GitService,
+  cwd: string,
+  options: { yes?: boolean; all?: boolean; settings?: WorktreeSettings; signal?: AbortSignal } = {},
+) {
+  return pool(git, options.settings).prune(cwd, {
+    ...options.yes !== undefined ? { yes: options.yes } : {},
+    ...options.all !== undefined ? { all: options.all } : {},
+    ...options.signal !== undefined ? { signal: options.signal } : {},
+  })
+}
+
+function sweepWorktrees(
+  git: GitService,
+  cwd: string,
+  options: { settings?: WorktreeSettings; maxIdleMs?: number; signal?: AbortSignal } = {},
+) {
+  return pool(git, options.settings).sweep(cwd, {
+    ...options.maxIdleMs !== undefined ? { maxIdleMs: options.maxIdleMs } : {},
+    ...options.signal !== undefined ? { signal: options.signal } : {},
+  })
+}
+
+function destroyWorktree(
+  git: GitService,
+  cwd: string,
+  options: {
+    name?: string
+    path?: string
+    yes?: boolean
+    includeLeased?: boolean
+    includeUnlanded?: boolean
+    settings?: WorktreeSettings
+    signal?: AbortSignal
+  },
+) {
+  return pool(git, options.settings).destroy(cwd, {
+    ...options.name !== undefined ? { name: options.name } : {},
+    ...options.path !== undefined ? { path: options.path } : {},
+    ...options.yes !== undefined ? { yes: options.yes } : {},
+    ...options.includeLeased !== undefined ? { includeLeased: options.includeLeased } : {},
+    ...options.includeUnlanded !== undefined ? { includeUnlanded: options.includeUnlanded } : {},
+    ...options.signal !== undefined ? { signal: options.signal } : {},
+  })
 }
 
 function gitRun(cwd: string, args: string[]): string {
@@ -210,6 +287,59 @@ describe('acquireWorktree', () => {
     const listed = await listWorktrees(f.git, f.dir, { settings: { root: f.pool } })
     const dirtySlot = listed.find(item => item.path === a.path)
     expect(dirtySlot).toMatchObject({ status: 'damaged', dirty: true })
+  })
+
+  it('atomically returns one real random lease for a stable owner across retries and restart', async () => {
+    const f = await makeFixture()
+    const ownerKey = WorktreeOwnerKey('graph/operator-1')
+    const settings = { root: f.pool, worktreeCoW: 'off' as const }
+    const first = pool(f.git, settings)
+    const restarted = pool(f.git, settings)
+    const [a, b] = await Promise.all([
+      first.acquireOwned(f.dir, { ownerKey, noFetch: true }),
+      restarted.acquireOwned(f.dir, { ownerKey, noFetch: true }),
+    ])
+    const c = await pool(f.git, settings).acquireOwned(f.dir, { ownerKey, noFetch: true })
+
+    expect(a.leaseId).toMatch(/^[0-9a-f]{32}$/)
+    expect(a.leaseId).not.toBe(String(ownerKey))
+    expect(b).toEqual(a)
+    expect(c).toEqual(a)
+    expect(await first.list(f.dir)).toEqual([
+      expect.objectContaining({ path: a.path, leaseId: a.leaseId, ownerKey }),
+    ])
+  })
+
+  it('adopts only an exact legacy holder and branch claim', async () => {
+    const f = await makeFixture()
+    const ownerKey = WorktreeOwnerKey('graph/operator-legacy')
+    const settings = { root: f.pool, worktreeCoW: 'off' as const }
+    const worktrees = pool(f.git, settings)
+    const legacy = await worktrees.acquire(f.dir, {
+      holder: String(ownerKey),
+      branch: String(ownerKey),
+      noFetch: true,
+    })
+
+    const adopted = await pool(f.git, settings).acquireOwned(f.dir, { ownerKey, noFetch: true })
+    expect(adopted).toEqual(legacy)
+    expect((await worktrees.list(f.dir))[0]).toMatchObject({ ownerKey })
+  })
+
+  it('rejects conflicting owner options and keeps missing ownership damaged across retries', async () => {
+    const f = await makeFixture()
+    const ownerKey = WorktreeOwnerKey('graph/operator-conflict')
+    const settings = { root: f.pool, worktreeCoW: 'off' as const }
+    const worktrees = pool(f.git, settings)
+    const lease = await worktrees.acquireOwned(f.dir, { ownerKey, branch: 'feat/one', noFetch: true })
+    await expectCode(
+      worktrees.acquireOwned(f.dir, { ownerKey, branch: 'feat/two', noFetch: true }),
+      'OwnerConflict',
+    )
+
+    await rm(lease.path, { recursive: true, force: true })
+    await expectCode(worktrees.acquireOwned(f.dir, { ownerKey, noFetch: true }), 'DamagedWorktree')
+    await expectCode(worktrees.acquireOwned(f.dir, { ownerKey, noFetch: true }), 'DamagedWorktree')
   })
 
   it('refuses an already-aborted signal before touching git', async () => {
