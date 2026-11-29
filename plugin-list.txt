@@ -1,20 +1,18 @@
 # Plugin publication tracker (audited 2026-09-08; full 0.1.6-alpha.2 release published 2026-09-15;
 # 0.1.6-alpha.2 release published 2026-09-20 (40 @hy-sde-org/dsh-* packages, via av-injected NODE_AUTH_TOKEN)
 #
-## PENDING PUBLICATION: all 44 @hy-sde-org/dsh-* workspace packages at 0.2.3-alpha.2
-##   (2026-11-29, harness 0.2.3-alpha.2-parity wave: members 0.2.2-rc.5 → 0.2.3-alpha.2
-##   (44 incl. new dsh-logseq-memory-sync), @deepseek-ai/dsh-* peers/deps → ^0.2.3-alpha.2
-##   (288 ranges), minimumReleaseAgeExclude || 0.2.3-alpha.2 appended (60 entries), vendor
-##   pins realigned to upstream 0.2.3-alpha.2: cordis ~4.2.0-alpha.1 / schemastery
-##   ~3.20.0-alpha.1 / loader ~1.2.0-alpha.1 / include ~1.2.0-alpha.1, zod override stays
-##   4.6.6 (@deepseek-ai/dsh-llm@0.2.3-alpha.2 deps zod 4.6.6), dsh-web-search-public
-##   package-lock regenerated to alpha.2, pnpm-lock refreshed (900 alpha.2 refs, zero rc.5).
-##   No code backports needed: all fork-side commits since rc.5 (11-20 harvest sweep +
-##   worktree trio) were already backported in the 11-21/11-26 waves; upstream plugin-
-##   counterpart packages (edit/hashline/kernels/fs-archive/git/ast/browser/vcs/
-##   orchestration-policy/system-prompt/subagent core) had zero churn rc.5→alpha.2.
-##   npm publish pending - run the release-public.sh flow (sync-mirrors → serial check →
-##   per-package publish) when ready.
+## LAST PUBLISHED: 43 of the 44 @hy-sde-org/dsh-* workspace packages at 0.2.3-alpha.2
+##   (2026-11-29, harness 0.2.3-alpha.2-parity wave: 43 public members 0.2.2-rc.5 →
+##   0.2.3-alpha.2 published to npm (43/43 confirmed via npm view --prefer-online after
+##   the known stale-CDN window; dsh-graph-stream PUT-404 probe was stale-edge, origin
+##   version list shows alpha.2); dsh-logseq-memory-sync stays private/unpublished (no
+##   privateConfig publish gate). Peers/deps ^0.2.3-alpha.2 (288 ranges), vendor pins
+##   cordis ~4.2.0-alpha.1 / schemastery ~3.20.0-alpha.1 / loader ~1.2.0-alpha.1 /
+##   include ~1.2.0-alpha.1, zod override 4.6.6, minimumReleaseAgeExclude || 0.2.3-alpha.2.
+##   Review fixes shipped in the wave: tool-edit replace.spec duplicate import, tool-git
+##   devDeps declarations, graph-host worktree geometry forwarding inheriting service
+##   worktreeSettings (+ GitWorktrees.worktreeSettings getter in dsh-git).
+##   NEXT TARGET: 0.2.3-alpha.3 parity when dsh-web 0.2.3-alpha.3 lands upstream.
 ## LAST PUBLISHED: all 43 @hy-sde-org/dsh-* workspace packages at 0.2.2-rc.5 on npm
 ##   (2026-11-22, harness 0.2.2-rc.5-parity wave: 36 members 0.2.2-rc.3 → 0.2.2-rc.5 plus
 ##   the 7 backport-wave members 0.2.2-rc.4 → 0.2.2-rc.5 — their rc.4 bump was never
