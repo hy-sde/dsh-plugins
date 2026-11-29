@@ -1568,6 +1568,16 @@ export class GitWorktrees {
   private readonly settings: WorktreeSettings
 
   /**
+   * The resolved pool settings this namespace operates with. Exposed so
+   * consumers that need a *scoped* view (e.g. graph-host forwarding per-host
+   * geometry) can inherit the service's settings instead of silently
+   * resetting pool root / fetch / CoW behavior to defaults.
+   */
+  get worktreeSettings(): WorktreeSettings {
+    return this.settings
+  }
+
+  /**
    * Create one configured namespace.
    * @param git - owning Git service.
    * @param settings - validated pool settings.

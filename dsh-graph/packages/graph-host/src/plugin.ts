@@ -231,15 +231,16 @@ function subagentsFacade(ctx: Context, config: Config): GraphHostSubagents {
  */
 async function worktreesFacade(ctx: Context, config: Config): Promise<GraphHostWorktrees> {
   const cwd = config.worktreeRepoRoot ?? process.cwd()
-  // Forward the pool-geometry config onto the git service's namespace when
-  // set: the shared ctx.git.worktrees uses the GitService's own settings, so
-  // per-host baseBranch/maxSlots need a scoped GitWorktrees view.
+  // Forward the pool-geometry config onto a scoped view when set. Inherit
+  // the git service's resolved settings (pool root, fetch, CoW behavior) and
+  // override only the two geometry fields, so graph-host stays in the same
+  // pool as every other ctx.git.worktrees consumer.
   const geometry = {
     ...(config.worktreeBaseBranch !== undefined ? { baseBranch: config.worktreeBaseBranch } : {}),
     ...(config.worktreeMaxSlots !== undefined ? { maxSlots: config.worktreeMaxSlots } : {}),
   }
   const pool = Object.keys(geometry).length > 0
-    ? new GitWorktrees(ctx.git, geometry)
+    ? new GitWorktrees(ctx.git, { ...ctx.git.worktrees.worktreeSettings, ...geometry })
     : ctx.git.worktrees
   const repoRoot = await pool.repoRoot(cwd)
   return {
