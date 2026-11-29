@@ -20,6 +20,8 @@ import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import LlmRuntime from '@deepseek-ai/dsh-llm'
+import SessionStore from '@deepseek-ai/dsh-session'
 import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { createAgentGraphController } from '../src/controller.ts'
@@ -539,10 +541,12 @@ describe('plugin composition', () => {
   it('mounts the tools and runs view through the real tool runtime', async () => {
     const fixture = await makeFixture()
     const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
-    await ctx.plugin(SessionProjectionRegistry)
     ctx.provide('agentGraphController', fixture.controller)
     await ctx.plugin(toolGraphPackage, {})
     const sessionId = brandString<SessionId>(ROOT)
@@ -569,10 +573,12 @@ describe('plugin composition', () => {
     // example after a server restart that predates the graph rows, or when
     // rootSessionId is stale). The tools degrade: each call errors clearly.
     const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
-    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(toolGraphPackage, {})
     const sessionId = brandString<SessionId>(ROOT)
     const session = Session.create(sessionId, [], {
@@ -595,10 +601,12 @@ describe('plugin composition', () => {
   it('rejects a non-root session through the real tool runtime', async () => {
     const fixture = await makeFixture()
     const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
-    await ctx.plugin(SessionProjectionRegistry)
     ctx.provide('agentGraphController', fixture.controller)
     await ctx.plugin(toolGraphPackage, {})
     const sessionId = brandString<SessionId>('session-other')

@@ -14,11 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
-import {
-  GitService,
-  acquireWorktree,
-  listWorktrees,
-} from '@hy-sde-org/dsh-git'
+import { GitService, GitWorktrees } from '@hy-sde-org/dsh-git'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import {
   AGENT_GRAPH_INTENT_CLAIM_SCHEMA_VERSION,
@@ -334,10 +330,11 @@ describe('GraphHostWorktreePool (real git)', () => {
     const ctx = new Context()
     await ctx.plugin(LocalSubprocessRuntime)
     const git = new GitService(ctx)
+    const poolHelper = new GitWorktrees(git, poolRootSetting)
     const worktrees: GraphHostWorktrees = {
       repoRoot: dir,
       async acquire(options) {
-        const lease = await acquireWorktree(git, dir, poolRootSetting, {
+        const lease = await poolHelper.acquire(dir, {
           holder: options.holder,
           ...(options.branch !== undefined
             ? { branch: options.branch }
@@ -346,7 +343,7 @@ describe('GraphHostWorktreePool (real git)', () => {
         return { leaseId: lease.leaseId, path: lease.path, repoRoot: dir }
       },
       async list() {
-        const entries = await listWorktrees(git, dir, { settings: poolRootSetting })
+        const entries = await poolHelper.list(dir)
         return entries.map(entry => ({
           name: entry.name,
           path: entry.path,
@@ -653,6 +650,15 @@ class StubContext {
           return { exitCode: 0, stdout: 'true', stderr: '' }
         }
         return { exitCode: 0, stdout: join(process.cwd(), '.git'), stderr: '' }
+      },
+      // The pool facade reads ctx.git.worktrees directly; the smoke test only
+      // needs the build to succeed (repoRoot), never to cut a slot.
+      worktrees: {
+        repoRoot: async (): Promise<string> => process.cwd(),
+        acquire: async (): Promise<never> => {
+          throw new Error('stub: no worktree acquire in the smoke test')
+        },
+        list: async (): Promise<unknown[]> => [],
       },
     } as unknown as GitService
     for (const [key, value] of Object.entries(options.values ?? {})) {

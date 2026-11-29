@@ -19,6 +19,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Context, ValidationError } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import LlmRuntime from '@deepseek-ai/dsh-llm'
+import SessionStore from '@deepseek-ai/dsh-session'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -507,6 +510,9 @@ describe('round 2: plugin lifetime', () => {
 
   it('unload drains in-flight searches before releasing the embedder (real cordis ctx)', async () => {
     const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
@@ -569,6 +575,9 @@ describe('round 2: plugin lifetime', () => {
 describe('round 2: cordis config schema', () => {
   const mount = async (config: unknown): Promise<Context> => {
     const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     // Deliberately ill-typed configs are the point of the rejection tests.

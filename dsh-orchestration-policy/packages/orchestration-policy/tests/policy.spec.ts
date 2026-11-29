@@ -8,6 +8,9 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import LlmRuntime from '@deepseek-ai/dsh-llm'
+import SessionStore from '@deepseek-ai/dsh-session'
 import policyPackage, {
   DEFAULT_POLICY_CONFIG,
   OrchestrationPolicyError,
@@ -140,6 +143,9 @@ describe('plugin mount', () => {
   it('registers the service and the prompt section through the plugin', async () => {
     const ctx = new Context()
     try {
+      await ctx.plugin(LlmRuntime)
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt)
       await ctx.plugin(policyPackage, { enabled: true, maxFanOut: 2 })
       const service = ctx.get('orchestrationPolicy') as OrchestrationPolicyService | undefined
@@ -159,6 +165,9 @@ describe('plugin mount', () => {
   it('malformed config fails at load, not at first start', async () => {
     const ctx = new Context()
     try {
+      await ctx.plugin(LlmRuntime)
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt)
       let failure: unknown
       try {

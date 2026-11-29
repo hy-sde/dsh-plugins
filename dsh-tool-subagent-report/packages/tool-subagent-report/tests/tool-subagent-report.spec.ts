@@ -172,10 +172,14 @@ function renderedText(result: { content: { type: string; text?: string }[] }): s
   return result.content.flatMap(block => block.type === 'text' ? [block.text ?? ''] : []).join('')
 }
 
-/** The prompt sections one agent's scope assembles, by name. */
+/** The prompt sections one agent's scope assembles, by name (active only). */
 async function sectionNames(ctx: Context, agent: Agent): Promise<string[]> {
   const assembly = await ctx.systemPrompt.assemble(assembleContextFor(agent))
-  return assembly.sections.map(section => section.name)
+  // dsh-system-prompt 0.2.3-alpha.2 retirement: a disposed registration stays
+  // listed with retire:true (the loop commits a "no longer apply" notice);
+  // revocation means the ACTIVE guidance is gone, so retired entries are not
+  // counted as present.
+  return assembly.sections.filter(section => section.retire !== true).map(section => section.name)
 }
 
 describe('dsh-tool-subagent-report', () => {

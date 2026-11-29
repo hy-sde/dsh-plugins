@@ -1,6 +1,6 @@
 {
   "name": "@hy-sde-org/dsh-logseq-memory-sync",
-  "version": "0.2.2-rc.5",
+  "version": "0.2.3-alpha.2",
   "description": "Host-plane two-way projection of DeepSeek Harness agent memory into a Logseq DB-version graph: mirrors bank entries, learned lessons, and summaries into a dedicated graph as user-readable pages, and adopts human edits back via ctx.memory.edit. Speaks the db-worker RPC only — never writes db.sqlite, never SIGTERMs a daemon it did not spawn.",
   "type": "module",
   "main": "./dist/index.js",
@@ -55,15 +55,15 @@
     "db-worker"
   ],
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/cordis": "~4.2.0-alpha.1",
     "@hy-sde-org/dsh-memory": "workspace:^"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-home-paths": "^0.2.2-rc.5",
+    "@deepseek-ai/dsh-home-paths": "^0.2.3-alpha.2",
     "transit-js": "^0.8.874"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/cordis": "~4.2.0-alpha.1",
     "@hy-sde-org/dsh-memory": "workspace:*",
     "@types/node": "^24.0.0",
     "typescript": "^5.9.3",

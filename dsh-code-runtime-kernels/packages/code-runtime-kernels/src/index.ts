@@ -21,16 +21,26 @@ import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import type { SaveTextSpill } from '@deepseek-ai/dsh-spill'
 import z from '@deepseek-ai/schemastery'
 import {
-  DUNDER_MEMBER,
-  PORTABLE_RESERVED_WORDS,
   RESERVED_BINDING_GLOBALS,
+  RESERVED_BINDING_WORDS,
   RESERVED_ERROR_MEMBERS,
 } from '@deepseek-ai/dsh-ptc-runtime'
+
+/**
+ * Reserved words of every portable target language (ECMAScript ∪ Python),
+ * mirroring upstream alpha.2's private definition (`RESERVED_BINDING_WORDS`
+ * plus the Python keywords) — the seam no longer exports it, but binding-name
+ * validation must keep the exact rc.5 semantics.
+ */
+const PORTABLE_RESERVED_WORDS: ReadonlySet<string> = new Set([
+  ...RESERVED_BINDING_WORDS,
+  'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'def', 'del', 'elif', 'except', 'from',
+  'global', 'is', 'lambda', 'nonlocal', 'not', 'or', 'pass', 'raise', 'match', 'type', '_',
+])
 import type {
   PtcBindingNamespace,
   PtcJsonValue,
   PtcRunFailure,
-  PtcRunResult,
 } from '@deepseek-ai/dsh-ptc-runtime'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { TerminalCallView, TerminalResultView, ToolResult } from '@deepseek-ai/dsh-tools'
@@ -210,12 +220,21 @@ export interface KernelRunRequest {
 }
 
 /**
- * The outcome vocabulary of `run_kernel_code` and {@link KernelManager.run}:
- * the code-execution seam's result envelope plus the session execution count
- * (upstream's `PtcRunResult` has no persistent-session fields, so this plugin
- * owns the additive `executionCount` surface).
+ * The outcome vocabulary of `run_kernel_code` and {@link KernelManager.run}.
+ * Structurally literal (not `PtcRunResult`-derived): upstream alpha.2 reshaped
+ * that seam's result to `output: PtcOutput[]` (text/image union), while this
+ * tool's model-facing envelope stays text `logs` — mirroring upstream's own
+ * kernels plugin, which decoupled the same way. The failure taxonomy remains
+ * the seam's {@link PtcRunFailure}; the persistence field is fork-owned.
  */
-export type KernelRunResult = PtcRunResult & {
+export interface KernelRunResult {
+  /** Captured program output, per line, in emission order. */
+  logs: string[]
+  /** Lossless JSON completion value, when the program produced one. */
+  value?: PtcJsonValue
+  /** Structured execution failure; absent on success. */
+  error?: PtcRunFailure
+  /** Persistent session execution count after this run. */
   executionCount?: number
   /** Snapshot persistence outcome for this run (saved/restored/lost/error), when snapshots are on. */
   persistence?: KernelPersistenceStatus
@@ -253,7 +272,7 @@ class OutputLedger {
   }
 
   /** Finalize a successful absent-or-JSON completion against the combined cap. */
-  success(logs: string[], value?: PtcJsonValue): PtcRunResult {
+  success(logs: string[], value?: PtcJsonValue): KernelRunResult {
     const clipped = this.clipLogs(logs)
     if (value === undefined) {
       if (this.logBytes(clipped) > this.maxBytes) return this.outputLimit(clipped)
@@ -269,7 +288,7 @@ class OutputLedger {
    * Finalize a failure diagnostic against the combined cap. A diagnostic that
    * fits outranks logs; any combined overflow becomes `output-limit`.
    */
-  failure(logs: string[], error: PtcRunFailure): PtcRunResult {
+  failure(logs: string[], error: PtcRunFailure): KernelRunResult {
     const clipped = this.clipLogs(logs)
     const message = this.clipText(error.message, Math.max(0, this.maxBytes - 2))
     if (this.textBytes(message) + this.logBytes(clipped) <= this.maxBytes) {
@@ -279,7 +298,7 @@ class OutputLedger {
   }
 
   /** Build an output-limit result while retaining as many leading logs as fit. */
-  outputLimit(logs: string[]): PtcRunResult {
+  outputLimit(logs: string[]): KernelRunResult {
     const message = this.clipText(`outer output exceeded ${this.maxBytes} bytes`, Math.max(0, this.maxBytes - 2))
     return this.fit(this.clipLogs(logs), { kind: 'output-limit', message })
   }
@@ -290,7 +309,7 @@ class OutputLedger {
   }
 
   /** Keep the mandatory diagnostic, then admit leading log entries that fit. */
-  private fit(logs: string[], error: PtcRunFailure): PtcRunResult {
+  private fit(logs: string[], error: PtcRunFailure): KernelRunResult {
     const fixedBytes = this.textBytes(error.message)
     const retained: string[] = []
     let retainedBytes = 2
@@ -693,7 +712,7 @@ export class KernelManager {
     const ledger = this.#ledgerFactory()
     const logs = outcome.logs.map(entry => entry.text)
     let spillDiagnostic: string | undefined
-    let result: PtcRunResult
+    let result: KernelRunResult
     if (outcome.captureTruncated === true) {
       result = ledger.outputLimit(logs)
     } else if (timedOut) {
@@ -777,7 +796,7 @@ export class KernelManager {
         throw new Error(`dsh-code-runtime-kernels: reserved or duplicate injected global ${JSON.stringify(descriptor.name)}`)
       }
       const member = descriptor.memberNameProperty
-      if (member.length === 0 || RESERVED_ERROR_MEMBERS.has(member) || DUNDER_MEMBER.test(member)) {
+      if (member.length === 0 || RESERVED_ERROR_MEMBERS.has(member) || (member.startsWith('__') && member.endsWith('__') && member.length >= 4)) {
         throw new Error(`dsh-code-runtime-kernels: binding error member property ${JSON.stringify(descriptor.memberNameProperty)} is not usable`)
       }
       errorClassNames.add(descriptor.name)

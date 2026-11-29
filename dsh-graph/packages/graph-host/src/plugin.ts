@@ -9,13 +9,8 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CompactionEngine } from '@deepseek-ai/dsh-compaction'
 import type { Context } from '@deepseek-ai/cordis'
-import {
-  acquireWorktree,
-  listWorktrees,
-  primaryRepoRoot,
-  type GitService,
-  type WorktreeSettings,
-} from '@hy-sde-org/dsh-git'
+
+import '@hy-sde-org/dsh-git'
 import {
   SessionId,
   type Session,
@@ -227,22 +222,21 @@ function subagentsFacade(ctx: Context, config: Config): GraphHostSubagents {
   }
 }
 
+/**
+ * Build the graph-host worktree facade over the git service's configured
+ * pooled-worktree namespace (`ctx.git.worktrees`, the `GitWorktrees` class
+ * API): commit 0fee0cf removed the free-function exports (`acquireWorktree`
+ * / `listWorktrees`) from `@hy-sde-org/dsh-git`, so the facade goes through
+ * the class instead of the module-private functions.
+ */
 async function worktreesFacade(ctx: Context, config: Config): Promise<GraphHostWorktrees> {
   const cwd = config.worktreeRepoRoot ?? process.cwd()
-  const repoRoot = await primaryRepoRoot(ctx.git, cwd)
-  const settings: WorktreeSettings = {
-    ...(config.worktreeBaseBranch !== undefined
-      ? { baseBranch: config.worktreeBaseBranch }
-      : {}),
-    ...(config.worktreeMaxSlots !== undefined
-      ? { maxSlots: config.worktreeMaxSlots }
-      : {}),
-  }
-  const git: GitService = ctx.git
+  const pool = ctx.git.worktrees
+  const repoRoot = await pool.repoRoot(cwd)
   return {
     repoRoot,
     async acquire(options) {
-      const lease = await acquireWorktree(git, cwd, settings, {
+      const lease = await pool.acquire(cwd, {
         holder: options.holder,
         ...(options.branch !== undefined ? { branch: options.branch } : {}),
         ...(options.signal !== undefined ? { signal: options.signal } : {}),
@@ -250,11 +244,11 @@ async function worktreesFacade(ctx: Context, config: Config): Promise<GraphHostW
       return {
         leaseId: lease.leaseId,
         path: lease.path,
-        repoRoot: await primaryRepoRoot(git, cwd),
+        repoRoot: await pool.repoRoot(cwd),
       }
     },
     async list() {
-      const entries = await listWorktrees(git, cwd, { settings })
+      const entries = await pool.list(cwd)
       return entries.map(entry => ({
         name: entry.name,
         path: entry.path,

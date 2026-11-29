@@ -15,6 +15,9 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import LlmRuntime from '@deepseek-ai/dsh-llm'
+import SessionStore from '@deepseek-ai/dsh-session'
 import ToolRuntime, { TOOL_ABORTED_BEFORE_DISPATCH } from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
@@ -67,6 +70,9 @@ describe('ast tools over the real subprocess service + the packaged ast-grep', (
     await writeFile(join(dir, 'src', 'note.md'), 'nothing structural here\n')
 
     ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
@@ -179,6 +185,9 @@ describe('ast tools over the real subprocess service + the packaged ast-grep', (
       try {
         await writeFile(join(sandboxDir, 'a.ts'), 'run(1,2)\n')
         const sandboxCtx = new Context()
+        await sandboxCtx.plugin(LlmRuntime)
+        await sandboxCtx.plugin(SessionStore)
+        await sandboxCtx.plugin(SessionProjectionRegistry)
         await sandboxCtx.plugin(SystemPrompt)
         await sandboxCtx.plugin(ToolRuntime)
         await sandboxCtx.plugin(LocalSubprocessRuntime)
@@ -188,7 +197,7 @@ describe('ast tools over the real subprocess service + the packaged ast-grep', (
         await sandboxCtx.plugin(FsPolicy)
         await sandboxCtx.plugin(ToolAst, {})
         const result = await sandboxCtx.tools.execute({
-          calls: [{ type: 'tool-call' as const, id: ToolCallId(`sbx-${++callCounter}`), name: 'ast_edit', arguments: JSON.stringify({ pat: 'run($A), $B)', rewrite: 'run($B, $A)', path: 'a.ts', apply: true }) }],
+          calls: [{ type: 'tool-call' as const, id: ToolCallId(`sbx-${++callCounter}`), name: 'ast_edit', arguments: JSON.stringify({ pat: 'run($A, $B)', rewrite: 'run($B, $A)', path: 'a.ts', apply: true }) }],
           signal: testToolSignal,
           agent: { session: { header: { id: 'session-ast-sbx', cwd: sandboxDir } } } as never,
         }).then(b => b.results[0]!.result)

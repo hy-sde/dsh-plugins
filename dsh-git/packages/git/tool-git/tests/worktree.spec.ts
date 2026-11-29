@@ -14,6 +14,9 @@ import { rmSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import LlmRuntime from '@deepseek-ai/dsh-llm'
+import SessionStore from '@deepseek-ai/dsh-session'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { Context } from '@deepseek-ai/cordis'
@@ -64,7 +67,10 @@ beforeAll(async () => {
   runGit(['commit', '-qm', 'init'])
   ;(agent as { session: { header: { cwd: string } } }).session.header.cwd = dir
   ctx = new Context()
-  await ctx.plugin(SystemPrompt)
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
   await ctx.plugin(LocalSubprocessRuntime)
