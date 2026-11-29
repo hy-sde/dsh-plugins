@@ -12,3 +12,5 @@
 # Upstream harness — capability watch / upstream-merge recon (fork is indexed separately
 # as "deepseek-harness"; this one becomes "harvest-upstream-harness").
 https://github.com/deepseek-ai/deepseek-harness.git upstream-harness
+# CoW worktree creator (Rust) — candidate: accelerator vs the fork's worktree pool.
+https://github.com/leostera/git-twig.git git-twig
