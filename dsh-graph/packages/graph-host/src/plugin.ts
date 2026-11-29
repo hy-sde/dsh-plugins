@@ -10,7 +10,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CompactionEngine } from '@deepseek-ai/dsh-compaction'
 import type { Context } from '@deepseek-ai/cordis'
 
-import '@hy-sde-org/dsh-git'
+import { GitWorktrees } from '@hy-sde-org/dsh-git'
 import {
   SessionId,
   type Session,
@@ -231,7 +231,16 @@ function subagentsFacade(ctx: Context, config: Config): GraphHostSubagents {
  */
 async function worktreesFacade(ctx: Context, config: Config): Promise<GraphHostWorktrees> {
   const cwd = config.worktreeRepoRoot ?? process.cwd()
-  const pool = ctx.git.worktrees
+  // Forward the pool-geometry config onto the git service's namespace when
+  // set: the shared ctx.git.worktrees uses the GitService's own settings, so
+  // per-host baseBranch/maxSlots need a scoped GitWorktrees view.
+  const geometry = {
+    ...(config.worktreeBaseBranch !== undefined ? { baseBranch: config.worktreeBaseBranch } : {}),
+    ...(config.worktreeMaxSlots !== undefined ? { maxSlots: config.worktreeMaxSlots } : {}),
+  }
+  const pool = Object.keys(geometry).length > 0
+    ? new GitWorktrees(ctx.git, geometry)
+    : ctx.git.worktrees
   const repoRoot = await pool.repoRoot(cwd)
   return {
     repoRoot,
