@@ -37,13 +37,12 @@ import type {
   WorktreePruneResult,
   WorktreeReleaseResult,
   WorktreeDestroyResult,
-
+  WorktreeMergePlan,
 } from '@hy-sde-org/dsh-git/worktree'
 import { resolveCwd } from './commit.ts'
 
+type WorktreeAction = 'acquire' | 'release' | 'list' | 'prune' | 'destroy' | 'merge-plan'
 
-
-type WorktreeAction = 'acquire' | 'release' | 'list' | 'prune' | 'destroy'
 
 /** Tool arguments. Only the fields relevant to the chosen action are used. */
 interface WorktreeArgs {
@@ -73,6 +72,10 @@ interface WorktreeArgs {
   includeUnlanded?: boolean
   /** prune: sweep every pool under the configured root, not just this repo's. */
   all?: boolean
+  /** merge-plan: the base branch to merge into (default: pool/inferred default branch). */
+  target?: string
+  /** merge-plan: explicit branch list (default: all pool branches not merged into the target). */
+  branches?: string[]
 }
 
 export interface WorktreeToolValue {
@@ -83,12 +86,11 @@ export interface WorktreeToolValue {
   worktrees?: WorktreeStatus[]
   prune?: WorktreePruneResult
   destroyed?: WorktreeDestroyResult
+  mergePlan?: WorktreeMergePlan
   warnings: string[]
 }
 
-const ACTIONS: readonly WorktreeAction[] = ['acquire', 'release', 'list', 'prune', 'destroy']
-
-
+const ACTIONS: readonly WorktreeAction[] = ['acquire', 'release', 'list', 'prune', 'destroy', 'merge-plan']
 
 /**
  * Register the `worktree` tool.
@@ -103,6 +105,9 @@ export function applyWorktreeTool(ctx: Context): void {
       + 'or reuses a provably-idle one, returning `path` + `leaseId`; `release` returns the slot (refuses dirty unless `force`) '
       + 'is conditional on the exact lease id; `list` shows live pool status; `prune` removes only idle slots (dry-run '
       + 'without `yes`); `destroy` removes one slot (dry-run without `yes`, refuses leased/dirty unless the explicit flag). '
+      + '`merge-plan` previews merging the pool cut-branches back into a base branch (READ-ONLY: rev-list/diff/merge-tree '
+      + 'probes only, it never merges) — per-lane ahead/behind + touched files + overlaps + conflicts, a conflict-minimizing '
+      + 'merge order, and ready-to-paste commands the caller executes itself. '
       + 'Before choosing a slot, `acquire` auto-sweeps parked slots idle past the TTL (default 7 days) and deletes their '
       + 'merged cut-branches (disable with the Git service `worktrees.autoPrune` setting); a non-empty sweep outcome returns on the lease as `sweep`. '
       + 'On clone-capable filesystems (APFS clonefile, Linux reflink) new slots are populated by cloning a persistent template '
@@ -115,7 +120,7 @@ export function applyWorktreeTool(ctx: Context): void {
         type: 'string',
         required: true,
         enum: [...ACTIONS],
-        description: 'acquire | release | list | prune | destroy.',
+        description: 'acquire | release | list | prune | destroy | merge-plan.',
       },
       cwd: { type: 'string', description: 'Working directory; defaults to the session workspace.' },
       branch: { type: 'string', description: 'acquire only: cut HEAD at a new named branch (for commit_apply --push / PR flows).' },
@@ -129,7 +134,8 @@ export function applyWorktreeTool(ctx: Context): void {
       yes: { type: 'boolean', description: 'prune/destroy only: execute instead of dry-running.' },
       includeLeased: { type: 'boolean', description: 'destroy only: allow destroying a slot that is still leased.' },
       includeUnlanded: { type: 'boolean', description: 'destroy only: allow discarding dirty/unmerged work (irreversible).' },
-      all: { type: 'boolean', description: 'prune only: sweep every pool under the configured root.' },
+      target: { type: 'string', description: 'merge-plan only: the base branch to merge into (default: pool/inferred default branch).' },
+      branches: { type: 'array', description: 'merge-plan only: explicit lane branches (default: all pool branches not merged into the target).' },
     },
     output: {
       schema: {
@@ -270,6 +276,79 @@ export function applyWorktreeTool(ctx: Context): void {
               removed: { type: 'boolean', required: true },
             },
           },
+          mergePlan: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              target: { type: 'string', required: true },
+              lanes: {
+                type: 'array',
+                required: true,
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    branch: { type: 'string', required: true },
+                    ahead: { type: 'integer', required: true },
+                    behind: { type: 'integer', required: true },
+                    files: {
+                      type: 'array',
+                      required: true,
+                      items: {
+                        type: 'object',
+                        additionalProperties: false,
+                        properties: {
+                          added: { type: 'integer', required: true },
+                          deleted: { type: 'integer', required: true },
+                          path: { type: 'string', required: true },
+                        },
+                      },
+                    },
+                    overlaps: {
+                      type: 'array',
+                      required: true,
+                      items: {
+                        type: 'object',
+                        additionalProperties: false,
+                        properties: {
+                          branch: { type: 'string', required: true },
+                          files: { type: 'array', required: true, items: { type: 'string' } },
+                        },
+                      },
+                    },
+                    conflicts: { type: 'array', required: true, items: { type: 'string' } },
+                    merged: { type: 'boolean', required: true },
+                  },
+                },
+              },
+              skipped: {
+                type: 'array',
+                required: true,
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    branch: { type: 'string', required: true },
+                    reason: { type: 'string', required: true },
+                  },
+                },
+              },
+              order: {
+                type: 'array',
+                required: true,
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    branch: { type: 'string', required: true },
+                    conflicts: { type: 'array', required: true, items: { type: 'string' } },
+                  },
+                },
+              },
+              commands: { type: 'array', required: true, items: { type: 'string' } },
+              warnings: { type: 'array', required: true, items: { type: 'string' } },
+            },
+          },
           warnings: { type: 'array', required: true, items: { type: 'string' } },
         },
       },
@@ -341,6 +420,14 @@ export function applyWorktreeTool(ctx: Context): void {
               signal,
             })
             return { action: 'destroy', cwd, destroyed, warnings } satisfies WorktreeToolValue
+          }
+          case 'merge-plan': {
+            const mergePlan = await ctx.git.worktrees.mergePlan(cwd, {
+              ...args.target !== undefined ? { base: args.target } : {},
+              ...args.branches !== undefined ? { branches: args.branches } : {},
+              signal,
+            })
+            return { action: 'merge-plan', cwd, mergePlan, warnings } satisfies WorktreeToolValue
           }
         }
       } catch (error: unknown) {
@@ -429,6 +516,35 @@ function renderWorktreeValue(value: WorktreeToolValue): string {
       if (destroyed === undefined) return 'Destroy: no result.'
       if (destroyed.removed) return `Destroyed ${destroyed.path}.`
       return `Dry run: would destroy ${destroyed.path} (pass yes to execute).`
+    }
+    case 'merge-plan': {
+      const plan = value.mergePlan
+      if (plan === undefined) return 'Merge plan: no result.'
+      const lines: string[] = [`Merge plan into ${plan.target}:`]
+      for (const item of plan.skipped) {
+        lines.push(`skip (${item.reason}): ${item.branch}`)
+      }
+      for (const lane of plan.lanes) {
+        const detail = [
+          `#${lane.branch}`,
+          `+${lane.ahead}/-${lane.behind}`,
+          `${lane.files.length} file(s)`,
+          lane.conflicts.length > 0 ? `CONFLICTS: ${lane.conflicts.join(', ')}` : 'clean',
+          lane.overlaps.length > 0 ? `overlaps: ${lane.overlaps.map(overlap => `${overlap.branch}(${overlap.files.length})`).join(', ')}` : undefined,
+        ].filter(part => part !== undefined).join(' ')
+        lines.push(`  ${detail}`)
+      }
+      if (plan.order.length > 0) {
+        lines.push(`merge order: ${plan.order.map(item => item.branch).join(' → ')}`)
+      }
+      if (plan.commands.length > 0) {
+        lines.push('suggested commands (the tool does NOT execute them):')
+        for (const command of plan.commands) {
+          lines.push(`  ${command}`)
+        }
+      }
+      if (value.warnings.length > 0) lines.push(...value.warnings.map(warning => `warning: ${warning}`))
+      return lines.join('\n')
     }
   }
 }
