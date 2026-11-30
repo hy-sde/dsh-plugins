@@ -270,6 +270,9 @@ async function worktreesFacade(ctx: Context, config: Config): Promise<GraphHostW
         exists: entry.exists,
       }))
     },
+    async release(lease) {
+      await pool.release(cwd, lease)
+    },
   }
 }
 

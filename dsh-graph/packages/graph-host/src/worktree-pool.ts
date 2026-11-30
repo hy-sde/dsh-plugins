@@ -3,7 +3,6 @@
  * on miss and mints a new one keyed by the deterministic provision key.
  * @module
  */
-
 import type {
   GraphOperatorWorktreePool,
   GraphOperatorWorktreeLease,
@@ -17,8 +16,11 @@ import type { GraphHostWorktrees } from './types.ts'
  * the pool state records that holder, which survives a lost state file as the
  * branch of a recovered entry.
  *
- * Release is a no-op on purpose: worktrees of terminal operators survive (a
- * later slice owns graph teardown; the binding row stays authoritative).
+ * Terminal runs keep their worktrees (Maka contract), but teardown releases:
+ * {@link release} parks a clean slot back into the git pool (reusable) and
+ * drops the process-local entry, and {@link dispose} releases every lease the
+ * pool handed out (best-effort: a dirty slot stays leased rather than being
+ * force-cleaned).
  */
 export class GraphHostWorktreePool implements GraphOperatorWorktreePool {
   private readonly leases = new Map<string, GraphOperatorWorktreeLease>()
@@ -58,10 +60,29 @@ export class GraphHostWorktreePool implements GraphOperatorWorktreePool {
     return lease
   }
 
-  release(lease: GraphOperatorWorktreeLease): Promise<void> {
-    // No-op: see the class comment. Keep the bound value referenced so the
-    // signature stays honest about the dropped ownership.
-    void lease
-    return Promise.resolve()
+  /** Lease keys this pool handed out (teardown introspection). */
+  keys(): readonly string[] {
+    return [...this.leases.keys()]
+  }
+
+  async release(lease: GraphOperatorWorktreeLease): Promise<void> {
+    this.leases.delete(lease.leaseId)
+    const worktrees = this.worktrees
+    if (worktrees.release === undefined) return
+    try {
+      // Method call on the receiver: the git pool release reads pool state
+      // via `this`, so a detached reference would break it.
+      await worktrees.release({ leaseId: lease.leaseId, path: lease.path })
+    } catch {
+      // Best-effort: a dirty or already-released slot stays parked/leased in
+      // the git pool; the process-local entry is dropped regardless.
+    }
+  }
+
+  /** Release every lease this pool handed out (teardown path). */
+  async dispose(): Promise<void> {
+    const leases = [...this.leases.values()]
+    this.leases.clear()
+    for (const lease of leases) await this.release(lease)
   }
 }

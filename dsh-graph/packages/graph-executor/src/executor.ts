@@ -11,8 +11,9 @@
  * so a retry of the same provision adopts the same lease key; `pool.acquire`
  * is idempotent per key (process-local by design — the binding row is the
  * durable hint a real pool consults after a restart). Worktrees intentionally
- * survive terminal runs (Maka contract), so this slice never releases a lease;
- * release is wired for graph teardown in a later slice.
+ * survive terminal runs (Maka contract); release happens at graph teardown
+ * (the host assembly's `dispose` releases every minted lease back to the
+ * pool), never at terminal settlement.
  * @module
  */
 

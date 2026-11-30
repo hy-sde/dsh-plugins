@@ -51,6 +51,13 @@ export interface GraphHostWorktrees {
     signal?: AbortSignal
   }): Promise<{ readonly leaseId: string; readonly path: string; readonly repoRoot: string }>
   list(): Promise<readonly GraphHostWorktreeEntry[]>
+  /**
+   * Release one exact lease (`leaseId` + `path` from {@link acquire}).
+   * Optional: fakes and adoptions that never minted a slot may omit it; the
+   * pool then only drops its process-local entry. The git engine parks a
+   * clean slot (reusable) and refuses dirty ones with code `DirtyWorktree`.
+   */
+  release?(lease: { readonly leaseId: string; readonly path: string }): Promise<void>
 }
 
 /** Compaction seam: one bounded programmatic compaction of a root session. */

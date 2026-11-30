@@ -337,6 +337,9 @@ export async function createGraphHostServices(
     async dispose(): Promise<void> {
       await wakeRuntime.stop()
       await childRunner.stopAll()
+      // Teardown releases the worktree leases this assembly minted (best-
+      // effort): clean slots park back into the git pool for reuse.
+      await pool.dispose()
       await store.close()
     },
   }

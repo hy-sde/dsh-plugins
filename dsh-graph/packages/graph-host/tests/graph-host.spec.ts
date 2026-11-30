@@ -24,6 +24,7 @@ import {
   type AgentGraphScheduleUpdateRequest,
   type AgentGraphScheduledWork,
 } from '@hy-sde-org/dsh-graph-control'
+import { provisionKey } from '@hy-sde-org/dsh-graph-executor'
 import type { AgentGraphRunClaimedIntentInput } from '@hy-sde-org/dsh-graph-stream'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session } from '@deepseek-ai/dsh-session'
@@ -136,6 +137,14 @@ class FakeWorktrees implements GraphHostWorktrees {
 
   async list(): Promise<readonly GraphHostWorktreeEntry[]> {
     return [...this.entries]
+  }
+
+  readonly releaseCalls: { leaseId: string; path: string }[] = []
+  releaseError?: Error
+
+  async release(lease: { leaseId: string; path: string }): Promise<void> {
+    this.releaseCalls.push(lease)
+    if (this.releaseError !== undefined) throw this.releaseError
   }
 }
 
@@ -311,7 +320,74 @@ describe('GraphHostWorktreePool', () => {
     const again = await pool.acquire('graph_operator_lease_def')
     expect(again.leaseId).toBe('graph_operator_lease_def')
     expect(worktrees.acquireCalls).toHaveLength(1)
-    await pool.release(again)
+  })
+
+  it('release drops the entry and forwards to the seam; a dirty forward still drops', async () => {
+    const worktrees = new FakeWorktrees()
+    const pool = new GraphHostWorktreePool(worktrees)
+    const a = await pool.acquire('graph_operator_lease_abc')
+    const b = await pool.acquire('graph_operator_lease_def')
+    expect(pool.keys()).toEqual(['graph_operator_lease_abc', 'graph_operator_lease_def'])
+
+    await pool.release(a)
+    expect(worktrees.releaseCalls).toEqual([
+      { leaseId: 'graph_operator_lease_abc', path: '/worktrees/graph_operator_lease_abc' },
+    ])
+    expect(pool.keys()).toEqual(['graph_operator_lease_def'])
+
+    // A failed (dirty) forward still drops the process-local entry.
+    worktrees.releaseError = new Error('DirtyWorktree: dirty slot')
+    await pool.release(b)
+    expect(worktrees.releaseCalls).toHaveLength(2)
+    expect(pool.keys()).toEqual([])
+  })
+
+  it('dispose releases every handed-out lease exactly once', async () => {
+    const worktrees = new FakeWorktrees()
+    const pool = new GraphHostWorktreePool(worktrees)
+    await pool.acquire('graph_operator_lease_abc')
+    await pool.acquire('graph_operator_lease_def')
+    await pool.dispose()
+    expect(worktrees.releaseCalls.map(call => call.leaseId)).toEqual([
+      'graph_operator_lease_abc',
+      'graph_operator_lease_def',
+    ])
+    expect(pool.keys()).toEqual([])
+    // Second dispose is a no-op.
+    await pool.dispose()
+    expect(worktrees.releaseCalls).toHaveLength(2)
+  })
+})
+
+describe('GraphHostServices.dispose', () => {
+  it('services.dispose releases minted leases before closing the store', async () => {
+    const harness = await makeHarness()
+    try {
+      const provision = await harness.services.executor.provisionOperator({
+        provisionId: 'prov-release',
+        graphId: 'g-release',
+        workId: 'w-release',
+        operatorId: 'op-release',
+        targetSessionId: 'child-release',
+        initialTurnId: 'turn-1',
+        initialRunId: 'run-1',
+        provisionFingerprint: 'fp-release',
+        edges: [],
+        expectedScheduleRevision: 0,
+      })
+      must(provision)
+      const leaseId = provisionKey({
+        graphId: 'g-release',
+        workId: 'w-release',
+        provisionFingerprint: 'fp-release',
+      })
+      expect(harness.worktrees.acquireCalls.map(call => call.holder)).toContain(leaseId)
+
+      await harness.services.dispose()
+      expect(harness.worktrees.releaseCalls.map(call => call.leaseId)).toContain(leaseId)
+    } finally {
+      await harness.backend.close().catch(() => undefined)
+    }
   })
 })
 
