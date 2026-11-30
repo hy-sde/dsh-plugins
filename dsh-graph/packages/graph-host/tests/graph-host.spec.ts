@@ -363,7 +363,7 @@ describe('GraphHostServices.dispose', () => {
   it('services.dispose releases minted leases before closing the store', async () => {
     const harness = await makeHarness()
     try {
-      const provision = await harness.services.executor.provisionOperator({
+      const provisionRequest: AgentGraphOperatorProvisionRequest = {
         provisionId: 'prov-release',
         graphId: 'g-release',
         workId: 'w-release',
@@ -374,13 +374,10 @@ describe('GraphHostServices.dispose', () => {
         provisionFingerprint: 'fp-release',
         edges: [],
         expectedScheduleRevision: 0,
-      })
+      }
+      const provision = await harness.services.executor.provisionOperator(provisionRequest)
       must(provision)
-      const leaseId = provisionKey({
-        graphId: 'g-release',
-        workId: 'w-release',
-        provisionFingerprint: 'fp-release',
-      })
+      const leaseId = provisionKey(provisionRequest)
       expect(harness.worktrees.acquireCalls.map(call => call.holder)).toContain(leaseId)
 
       await harness.services.dispose()
