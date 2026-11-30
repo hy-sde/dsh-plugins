@@ -15,8 +15,9 @@ Model-facing agentic git tools over the host `ctx.git` service:
   complete fan-out. Under an active `review-gated` policy, staged-review calls
   are capped per repository HEAD and `ship` is terminal. A `staged` review
   records the verdict consumed by the `commit_apply --push` gate.
-- **`worktree`** — `acquire` / `release` / `list` / `prune` / `destroy` over
-  a persistent pool of isolated git worktrees with durable leases, persisted
+- **`worktree`** — `acquire` / `release` / `list` / `prune` / `destroy` /
+  `merge-plan` over a persistent pool of isolated git worktrees with durable
+  leases, persisted
   lifecycle phases, and automatic idle-slot sweeping. New slots use
   copy-on-write filesystem clones by default when APFS clonefile or Linux
   reflink support is available. The pool is shared infrastructure: never
