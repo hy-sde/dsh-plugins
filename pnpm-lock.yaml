@@ -1022,6 +1022,9 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: ^0.2.3-alpha.2
         version: 0.2.3-alpha.2(a9d2bd7b22a2f7334e572a29a081997e)
+      '@hy-sde-org/dsh-llm-slots':
+        specifier: workspace:^
+        version: link:../../../dsh-llm-slots/packages/llm-slots
       '@types/node':
         specifier: ^24.0.0
         version: 24.13.3
