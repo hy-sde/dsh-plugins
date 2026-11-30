@@ -208,3 +208,62 @@ async function exists(path: string): Promise<boolean> {
     return false
   }
 }
+
+describe('worktree merge-plan', () => {
+  it('plans pool branches: clean lanes, conflict markers, and skip of merged lanes', async () => {
+    // two lanes: one clean, one that will conflict with the second
+    const clean = await call({ action: 'acquire', branch: 'feat/tool-clean' })
+    const cleanLease = (clean.value as { lease: { path: string; leaseId: string } }).lease
+    try {
+      await writeRelative(cleanLease.path, 'clean.txt', 'clean\n')
+      runGitIn(cleanLease.path, ['add', '.'])
+      runGitIn(cleanLease.path, ['commit', '-qm', 'clean'])
+    } finally {
+      await call({ action: 'release', path: cleanLease.path, leaseId: cleanLease.leaseId })
+    }
+    const conflicted = await call({ action: 'acquire', branch: 'feat/tool-conflict' })
+    const conflictLease = (conflicted.value as { lease: { path: string; leaseId: string } }).lease
+    try {
+      await writeRelative(conflictLease.path, 'seed.txt', 'lane-edit\n')
+      runGitIn(conflictLease.path, ['add', '.'])
+      runGitIn(conflictLease.path, ['commit', '-qm', 'lane-edit'])
+    } finally {
+      await call({ action: 'release', path: conflictLease.path, leaseId: conflictLease.leaseId })
+    }
+    // advance master so feat/tool-conflict genuinely diverges from it
+    await writeRelative(dir, 'seed.txt', 'master-edit\n')
+    runGit(['add', '.'])
+    runGit(['commit', '-qm', 'master-edit'])
+
+    const plan = await call({ action: 'merge-plan' })
+    const value = plan.value as {
+      mergePlan: {
+        target: string
+        lanes: Array<{ branch: string; ahead: number; behind: number; conflicts: string[] }>
+        skipped: Array<{ branch: string; reason: string }>
+        order: Array<{ branch: string; conflicts: string[] }>
+        commands: string[]
+      }
+      warnings?: string[]
+    }
+    expect(value.mergePlan.target).toBe('master')
+    const lanes = value.mergePlan.lanes
+    expect(lanes.map(lane => lane.branch).sort()).toEqual(['feat/tool-clean', 'feat/tool-conflict'])
+    expect(lanes.find(lane => lane.branch === 'feat/tool-conflict')!.conflicts).toContain('seed.txt')
+    expect(value.mergePlan.order[0]!.branch).toBe('feat/tool-clean')
+    expect(value.mergePlan.commands[0]).toBe('git checkout master')
+    expect(value.mergePlan.commands.some(command => command.startsWith('git merge --no-ff feat/tool-conflict'))).toBe(true)
+
+    // merge the clean lane for real, then plan again: it moves to skipped
+    runGit(['merge', '--no-ff', '-qm', 'land clean', 'feat/tool-clean'])
+    const replan = await call({ action: 'merge-plan' })
+    const replanValue = replan.value as { mergePlan: { lanes: Array<{ branch: string }>; skipped: Array<{ branch: string; reason: string }> } }
+    expect(replanValue.mergePlan.lanes.map(lane => lane.branch)).toEqual(['feat/tool-conflict'])
+    expect(replanValue.mergePlan.skipped).toEqual([{ branch: 'feat/tool-clean', reason: 'already merged into target' }])
+  })
+
+  it('rejects unknown branches with a [CODE] tool error', async () => {
+    await expect(call({ action: 'merge-plan', target: 'feat/ghost' })).rejects.toThrow(/UnknownBranch/)
+    await expect(call({ action: 'merge-plan', branches: ['feat/ghost'] })).rejects.toThrow(/UnknownBranch/)
+  })
+})

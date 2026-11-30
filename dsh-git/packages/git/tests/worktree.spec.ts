@@ -833,3 +833,167 @@ describe('corrupt state recovery', () => {
     expect(await listWorktrees(f.git, f.dir, { settings: { root: f.pool } })).toHaveLength(0)
   })
 })
+
+describe('mergePlanWorktrees', () => {
+  function mergePlan(
+    git: GitService,
+    cwd: string,
+    options: { base?: string; branches?: string[]; settings?: WorktreeSettings; signal?: AbortSignal } = {},
+  ) {
+    return pool(git, options.settings).mergePlan(cwd, {
+      ...options.base !== undefined ? { base: options.base } : {},
+      ...options.branches !== undefined ? { branches: options.branches } : {},
+      ...options.signal !== undefined ? { signal: options.signal } : {},
+    })
+  }
+
+  it('plans clean lanes with ahead/behind, files, and paste-ready commands', async () => {
+    const f = await makeFixture()
+    const oneLease = await acquireWorktree(f.git, f.dir, { root: f.pool }, { branch: 'feat/one' })
+    await writeFile(join(oneLease.path, 'one.txt'), 'one\n')
+    f.runIn(oneLease.path, ['add', '.'])
+    f.runIn(oneLease.path, ['commit', '-qm', 'one'])
+    f.run(['checkout', 'master'])
+    const twoLease = await acquireWorktree(f.git, f.dir, { root: f.pool }, { branch: 'feat/two' })
+    await writeFile(join(twoLease.path, 'two.txt'), 'two\n')
+    f.runIn(twoLease.path, ['add', '.'])
+    f.runIn(twoLease.path, ['commit', '-qm', 'two'])
+    f.run(['checkout', 'master'])
+
+    const plan = await mergePlan(f.git, f.dir, { settings: { root: f.pool } })
+    expect(plan.target).toBe('master')
+    expect(plan.lanes).toHaveLength(2)
+    const one = plan.lanes.find(lane => lane.branch === 'feat/one')
+    expect(one).toMatchObject({ ahead: 1, behind: 0, conflicts: [] })
+    expect(one!.files).toEqual([{ added: 1, deleted: 0, path: 'one.txt' }])
+    const two = plan.lanes.find(lane => lane.branch === 'feat/two')
+    expect(two).toMatchObject({ ahead: 1, behind: 0, conflicts: [] })
+    for (const lane of plan.lanes) {
+      expect(lane.overlaps.every(entry => entry.files.length === 0)).toBe(true)
+    }
+    expect(plan.order.map(item => item.branch).sort()).toEqual(['feat/one', 'feat/two'])
+    expect(plan.commands[0]).toBe('git checkout master')
+    for (const branch of ['feat/one', 'feat/two']) {
+      expect(plan.commands).toContain(`git merge --no-ff ${branch}`)
+    }
+  })
+
+  it('orders conflict-free lanes before conflicted ones and reports conflicting files', async () => {
+    const f = await makeFixture()
+    const clean = await acquireWorktree(f.git, f.dir, { root: f.pool }, { branch: 'feat/clean' })
+    await writeFile(join(clean.path, 'clean.txt'), 'clean\n')
+    f.runIn(clean.path, ['add', '.'])
+    f.runIn(clean.path, ['commit', '-qm', 'clean'])
+    // give the target its own seed.txt edit so BOTH lane edits (descended
+    // from the pre-edit base) genuinely conflict with it
+    f.run(['checkout', 'master'])
+    f.run(['checkout', '-b', 'release'])
+    await writeFile(join(f.dir, 'seed.txt'), 'release-edit\n')
+    f.run(['add', '.'])
+    f.run(['commit', '-qm', 'release edit'])
+    f.run(['checkout', 'master'])
+    const conflictA = await acquireWorktree(f.git, f.dir, { root: f.pool }, { branch: 'feat/conflict-a' })
+    await writeFile(join(conflictA.path, 'seed.txt'), 'conflict-a\n')
+    f.runIn(conflictA.path, ['add', '.'])
+    f.runIn(conflictA.path, ['commit', '-qm', 'conflict-a'])
+    const conflictB = await acquireWorktree(f.git, f.dir, { root: f.pool }, { branch: 'feat/conflict-b' })
+    await writeFile(join(conflictB.path, 'seed.txt'), 'conflict-b\n')
+    f.runIn(conflictB.path, ['add', '.'])
+    f.runIn(conflictB.path, ['commit', '-qm', 'conflict-b'])
+
+    const plan = await mergePlan(f.git, f.dir, { base: 'release', settings: { root: f.pool } })
+    expect(plan.target).toBe('release')
+    expect(plan.lanes).toHaveLength(3)
+    const order = plan.order.map(item => item.branch)
+    expect(order[0]).toBe('feat/clean')
+    expect(order.slice(1).sort()).toEqual(['feat/conflict-a', 'feat/conflict-b'])
+    const conflicted = plan.lanes.filter(lane => lane.conflicts.length > 0)
+    expect(conflicted.map(lane => lane.branch).sort()).toEqual(['feat/conflict-a', 'feat/conflict-b'])
+    expect(conflicted[0]!.conflicts).toContain('seed.txt')
+    const overlapA = plan.lanes.find(lane => lane.branch === 'feat/conflict-a')!.overlaps
+    expect(overlapA.some(entry => entry.branch === 'feat/conflict-b' && entry.files.includes('seed.txt'))).toBe(true)
+    const conflictCommand = plan.commands.find(command => command.startsWith('git merge --no-ff feat/conflict-'))
+    expect(conflictCommand).toContain('# conflicts: seed.txt')
+    expect(plan.commands[0]).toBe('git checkout release')
+  })
+
+  it('skips lanes already merged into the target and notes them', async () => {
+    const f = await makeFixture()
+    const done = await acquireWorktree(f.git, f.dir, { root: f.pool }, { branch: 'feat/done' })
+    await writeFile(join(done.path, 'done.txt'), 'done\n')
+    f.runIn(done.path, ['add', '.'])
+    f.runIn(done.path, ['commit', '-qm', 'done'])
+    f.run(['checkout', 'master'])
+    f.run(['checkout', '-b', 'release'])
+    f.run(['merge', '--no-ff', '-qm', 'land done', 'feat/done'])
+    f.run(['checkout', 'master'])
+
+    const plan = await mergePlan(f.git, f.dir, { base: 'release', settings: { root: f.pool } })
+    expect(plan.target).toBe('release')
+    expect(plan.skipped).toEqual([{ branch: 'feat/done', reason: 'already merged into target' }])
+    expect(plan.lanes).toHaveLength(0)
+    expect(plan.order).toHaveLength(0)
+  })
+
+  it('rejects unknown branches with UnknownBranch for target and explicit lanes', async () => {
+    const f = await makeFixture()
+    const real = await acquireWorktree(f.git, f.dir, { root: f.pool }, { branch: 'feat/real' })
+    await writeFile(join(real.path, 'real.txt'), 'real\n')
+    f.runIn(real.path, ['add', '.'])
+    f.runIn(real.path, ['commit', '-qm', 'real'])
+    f.run(['checkout', 'master'])
+    await expectCode(mergePlan(f.git, f.dir, { base: 'feat/ghost', settings: { root: f.pool } }), 'UnknownBranch')
+    await expectCode(
+      mergePlan(f.git, f.dir, { branches: ['feat/real', 'feat/ghost'], settings: { root: f.pool } }),
+      'UnknownBranch',
+    )
+  })
+
+  it('warns when the primary worktree is dirty', async () => {
+    const f = await makeFixture()
+    const warn = await acquireWorktree(f.git, f.dir, { root: f.pool }, { branch: 'feat/warn' })
+    await writeFile(join(warn.path, 'warn.txt'), 'warn\n')
+    f.runIn(warn.path, ['add', '.'])
+    f.runIn(warn.path, ['commit', '-qm', 'warn'])
+    f.run(['checkout', 'master'])
+    await writeFile(join(f.dir, 'uncommitted.txt'), 'dirty\n')
+    const plan = await mergePlan(f.git, f.dir, { settings: { root: f.pool } })
+    expect(plan.warnings.some(warning => warning.includes('dirty'))).toBe(true)
+  })
+
+
+  it('DEBUG dump', async () => {
+    const f = await makeFixture()
+    const oneLease = await acquireWorktree(f.git, f.dir, { root: f.pool }, { branch: 'feat/one' })
+    await writeFile(join(oneLease.path, 'one.txt'), 'one\n')
+    f.runIn(oneLease.path, ['add', '.'])
+    f.runIn(oneLease.path, ['commit', '-qm', 'one'])
+    f.run(['checkout', 'master'])
+    const listed = await listWorktrees(f.git, f.dir, { settings: { root: f.pool } })
+    console.log('LISTED', JSON.stringify(listed, null, 2))
+    const plan = await mergePlan(f.git, f.dir, { settings: { root: f.pool } })
+    console.log('PLAN', JSON.stringify(plan, null, 2))
+  })
+
+  it('returns a zero plan when no pool branches remain to merge', async () => {
+    const f = await makeFixture()
+    const plan = await mergePlan(f.git, f.dir, { settings: { root: f.pool } })
+    expect(plan.target).toBe('master')
+    expect(plan.lanes).toHaveLength(0)
+    expect(plan.order).toHaveLength(0)
+    expect(plan.commands).toEqual([])
+  })
+
+  it('honors an explicit branches list over the pool default', async () => {
+    const f = await makeFixture()
+    for (const branch of ['feat/x', 'feat/y']) {
+      const lease = await acquireWorktree(f.git, f.dir, { root: f.pool }, { branch })
+      await writeFile(join(lease.path, `${branch.split('/')[1]}.txt`), `${branch}\n`)
+      f.runIn(lease.path, ['add', '.'])
+      f.runIn(lease.path, ['commit', '-qm', branch])
+      f.run(['checkout', 'master'])
+    }
+    const plan = await mergePlan(f.git, f.dir, { branches: ['feat/x'], settings: { root: f.pool } })
+    expect(plan.lanes.map(lane => lane.branch)).toEqual(['feat/x'])
+  })
+})
