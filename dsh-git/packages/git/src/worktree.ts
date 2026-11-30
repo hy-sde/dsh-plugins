@@ -65,6 +65,7 @@ export type WorktreeErrorCode =
   | 'LeaseMismatch'
   | 'UnknownWorktree'
   | 'DirtyWorktree'
+  | 'UnknownBranch'
   | 'UnlandedWorktree'
   | 'DamagedWorktree'
   | 'LeasedWorktree'
@@ -306,6 +307,59 @@ export interface WorktreeDestroyResult {
 export interface WorktreeReleaseResult {
   path: string
   released: boolean
+}
+
+/** One file changed by a merge-plan lane (numstat row). */
+export interface WorktreeMergePlanFile {
+  added: number
+  deleted: number
+  path: string
+}
+
+/** Files a lane shares with another candidate lane (overlap detection). */
+export interface WorktreeMergePlanOverlap {
+  branch: string
+  files: string[]
+}
+
+/** One candidate lane of {@link WorktreeMergePlan}. */
+export interface WorktreeMergePlanLane {
+  branch: string
+  /** Commits on the lane that the target lacks. */
+  ahead: number
+  /** Commits on the target that the lane lacks. */
+  behind: number
+  files: WorktreeMergePlanFile[]
+  /** Lanes touching at least one of the same files. */
+  overlaps: WorktreeMergePlanOverlap[]
+  /** Files `git merge-tree` reports as conflicting with the target. */
+  conflicts: string[]
+  /** True when the lane is already an ancestor of the target. */
+  merged: boolean
+}
+
+/** Result of {@link GitWorktrees.mergePlan} — a ready-to-execute merge plan. */
+export interface WorktreeMergePlan {
+  /** The base branch every lane was compared against. */
+  target: string
+  /** Lanes ordered conflict-free-first, then by fewest shared files. */
+  lanes: WorktreeMergePlanLane[]
+  /** Lanes already merged into the target, skipped with a note. */
+  skipped: Array<{ branch: string; reason: string }>
+  /**
+   * Suggested merge order (subset of `lanes`, in execution order): clean
+   * lanes first, greedily ordered so each successive merge shares the fewest
+   * files with the lanes merged before it; conflicted lanes come last.
+   */
+  order: Array<{
+    branch: string
+    /** Per-file conflicts expected when merging this lane now. */
+    conflicts: string[]
+  }>
+  /** Ready-to-paste commands the CALLER executes — this engine never merges. */
+  commands: string[]
+  /** Read-only probe notes (e.g. merge-tree backend fallback). */
+  warnings: string[]
 }
 
 /** Persisted lifecycle phase of one pool slot. */
@@ -738,6 +792,207 @@ async function resolveTarget(
 /** The pool owning a worktree path: `<poolRoot>/<slot>/<repoName>` → `<poolRoot>`. */
 function poolRootFromLeasePath(worktreePath: string): string {
   return dirname(dirname(worktreePath))
+}
+
+
+/* ── merge-plan ────────────────────────────────────────────────────────── */
+
+/** Resolve the pool-owned cut-branches of the pool owning `repoRoot`. */
+async function poolCutBranches(
+  git: GitService,
+  repoRoot: string,
+  poolRoot: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const text = await readOptional(stateFilePath(poolRoot))
+  let entries = text !== undefined ? parseState(text)?.worktrees : undefined
+  if (entries === undefined) {
+    entries = (await recoverEntriesFromDisk(git, repoRoot, poolRoot, signal)) ?? []
+  }
+  const branches: string[] = []
+  for (const entry of entries) {
+    if (entry.branch === undefined || branches.includes(entry.branch)) continue
+    branches.push(entry.branch)
+  }
+  return branches
+}
+
+/** Verify one branch ref exists locally ([CODE] UnknownBranch otherwise). */
+async function verifyBranchExists(
+  git: GitService,
+  repoRoot: string,
+  branch: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const probe = await gitMaybe(git, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], repoRoot, signal)
+  if (!probe.ok) fail('UnknownBranch', `branch '${branch}' does not exist in the repository at ${repoRoot}`, repoRoot)
+}
+
+/** Parse `git diff --numstat -z` output (`added\tdeleted\tpath\0…`, binary rows carry `-`). */
+function parseNumstatZoned(stdout: string): WorktreeMergePlanFile[] {
+  const files: WorktreeMergePlanFile[] = []
+  for (const row of stdout.split('\0')) {
+    if (row.length === 0) continue
+    const [added = '', deleted = '', path = ''] = row.split('\t')
+    if (path.length === 0) continue
+    files.push({
+      added: added === '-' ? 0 : Number.parseInt(added, 10) || 0,
+      deleted: deleted === '-' ? 0 : Number.parseInt(deleted, 10) || 0,
+      path,
+    })
+  }
+  return files
+}
+
+/** Pairwise overlap: files each lane shares with every other candidate lane. */
+function computeOverlaps(branches: string[], filesByBranch: Map<string, Set<string>>): Map<string, WorktreeMergePlanOverlap[]> {
+  const overlaps = new Map<string, WorktreeMergePlanOverlap[]>()
+  for (const branch of branches) {
+    const mine = filesByBranch.get(branch) ?? new Set<string>()
+    const result: WorktreeMergePlanOverlap[] = []
+    for (const other of branches) {
+      if (other === branch) continue
+      const theirs = filesByBranch.get(other) ?? new Set<string>()
+      const shared = [...mine].filter(file => theirs.has(file))
+      if (shared.length > 0) result.push({ branch: other, files: shared })
+    }
+    overlaps.set(branch, result)
+  }
+  return overlaps
+}
+
+/**
+ * Detect per-file conflicts between `base` and `branch`. Prefers
+ * `git merge-tree --write-tree --name-only` (exit 0 = clean, exit 1 =
+ * conflict; the conflicting paths follow the tree oid on stdout). Older git
+ * falls back to the legacy 3-arg form, which lists `CONFLICT` lines on
+ * stdout and always exits 0. Unknown branches surface as `UnknownBranch`.
+ */
+async function detectConflicts(
+  git: GitService,
+  repoRoot: string,
+  base: string,
+  branch: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const run = await gitMaybe(git, ['merge-tree', '--write-tree', '--name-only', base, branch], repoRoot, signal)
+  if (run.ok) return []
+  if (run.stderr.includes('not something we can merge')) {
+    fail('UnknownBranch', `branch '${branch}' does not exist in the repository at ${repoRoot}`, repoRoot)
+  }
+  const lines = run.stdout.split('\n').map(line => line.trim()).filter(line => line.length > 0)
+  // New backend: line 0 is the tree oid, then the conflicted paths; the
+  // informational block (`Auto-merging …`, `CONFLICT (…)`) follows after a
+  // blank line and must not leak into the path list.
+  if (lines.length > 1 && /^[0-9a-f]{40,64}$/.test(lines[0] ?? '')) {
+    const body = lines.slice(1)
+    const pathsEnd = body.findIndex(line => line.startsWith('Auto-merging ') || line.startsWith('CONFLICT '))
+    return pathsEnd === -1 ? body : body.slice(0, pathsEnd)
+  }
+  // Legacy backend: scan for CONFLICT lines on stdout (exit code is always 0).
+  const conflicts = lines.filter(line => line.startsWith('CONFLICT '))
+    .map(line => line.replace(/^CONFLICT \([^)]*\): (Merge conflict in|content) /, '').trim())
+    .filter(line => line.length > 0)
+  if (conflicts.length > 0) return conflicts
+  // Ambiguous failure (e.g. repository corruption) — surface it loudly.
+  throw new WorktreeError('GitFailed', `git merge-tree failed for ${base}..${branch}: ${run.stderr.trim()}`, repoRoot)
+}
+
+/**
+ * Build the merge plan for `base` across `branches`. READ-ONLY: only probes
+ * (rev-list, diff, merge-tree) run — never merge, checkout, or branch
+ * mutation outside this repository's object database side effects.
+ */
+async function planMerges(
+  git: GitService,
+  repoRoot: string,
+  base: string,
+  branches: string[],
+  signal?: AbortSignal,
+): Promise<WorktreeMergePlan> {
+  const warnings: string[] = []
+  const probes = await gitMaybe(git, ['merge-tree', '--write-tree', '--name-only', base, base], repoRoot, signal)
+  const legacyBackend = !probes.ok && !probes.stderr.includes('not something we can merge')
+  if (legacyBackend) warnings.push('git merge-tree --write-tree unavailable; using the legacy 3-arg backend')
+
+  const filesByBranch = new Map<string, Set<string>>()
+  const lanes: WorktreeMergePlanLane[] = []
+  const skipped: Array<{ branch: string; reason: string }> = []
+  for (const branch of branches) {
+    await verifyBranchExists(git, repoRoot, branch, signal)
+    const merged = (await gitMaybe(git, ['merge-base', '--is-ancestor', `refs/heads/${branch}`, base], repoRoot, signal)).ok
+    if (merged) {
+      skipped.push({ branch, reason: 'already merged into target' })
+      continue
+    }
+    const counts = await gitChecked(git, ['rev-list', '--left-right', '--count', `${base}...${branch}`], repoRoot, signal)
+    const [behind, ahead] = counts.trim().split('\t').map(value => Number.parseInt(value, 10) || 0)
+    const mergeBase = await gitChecked(git, ['merge-base', base, `refs/heads/${branch}`], repoRoot, signal)
+    const numstat = await gitChecked(
+      git,
+      ['diff', '--numstat', '-z', '--no-renames', mergeBase.trim(), `refs/heads/${branch}`],
+      repoRoot,
+      signal,
+    )
+    const files = parseNumstatZoned(numstat)
+    filesByBranch.set(branch, new Set(files.map(file => file.path)))
+    const conflicts = legacyBackend
+      ? (await gitMaybe(git, ['merge-tree', mergeBase.trim(), base, `refs/heads/${branch}`], repoRoot, signal)).stdout
+        .split('\n')
+        .filter(line => line.startsWith('CONFLICT '))
+        .map(line => line.replace(/^CONFLICT \([^)]*\): (Merge conflict in|content) /, '').trim())
+        .filter(line => line.length > 0)
+      : await detectConflicts(git, repoRoot, base, `refs/heads/${branch}`, signal)
+    lanes.push({
+      branch,
+      ahead: ahead ?? 0,
+      behind: behind ?? 0,
+      files,
+      overlaps: [],
+      conflicts,
+      merged,
+    })
+  }
+
+  const candidates = lanes.map(lane => lane.branch)
+  const overlaps = computeOverlaps(candidates, filesByBranch)
+  for (const lane of lanes) lane.overlaps = overlaps.get(lane.branch) ?? []
+
+  // Suggested order: clean lanes first; each next lane is the one sharing
+  // the fewest files with the lanes already planned (greedy least-overlap);
+  // conflicted lanes follow, ordered the same way. Ties keep input order.
+  const ordered: WorktreeMergePlanLane[] = []
+  const pending = [...lanes]
+  const sharedFilesWith = (lane: WorktreeMergePlanLane, planned: WorktreeMergePlanLane[]): number => {
+    const mine = filesByBranch.get(lane.branch) ?? new Set<string>()
+    let count = 0
+    for (const done of planned) {
+      for (const file of filesByBranch.get(done.branch) ?? new Set<string>()) {
+        if (mine.has(file)) count += 1
+      }
+    }
+    return count
+  }
+  const clean = pending.filter(lane => lane.conflicts.length === 0)
+  const conflicted = pending.filter(lane => lane.conflicts.length > 0)
+  for (const group of [clean, conflicted]) {
+    while (group.length > 0) {
+      let best = 0
+      for (let index = 1; index < group.length; index += 1) {
+        if (sharedFilesWith(group[index]!, ordered) < sharedFilesWith(group[best]!, ordered)) best = index
+      }
+      const [next] = group.splice(best, 1)
+      if (next !== undefined) ordered.push(next)
+    }
+  }
+
+  const commands = [
+    `git checkout ${base}`,
+    ...ordered.map(lane => lane.conflicts.length === 0
+      ? `git merge --no-ff ${lane.branch}`
+      : `git merge --no-ff ${lane.branch}  # conflicts: ${lane.conflicts.join(', ')}`),
+  ]
+  return { target: base, lanes, skipped, order: ordered.map(lane => ({ branch: lane.branch, conflicts: lane.conflicts })), commands, warnings }
 }
 
 /* ── acquire ───────────────────────────────────────────────────────────── */
@@ -1559,6 +1814,45 @@ async function destroyWorktree(
 }
 
 /**
+ * Build a merge plan across the pool-owned cut-branches of the pool owning
+ * `cwd` (see {@link GitWorktrees.mergePlan}). The base resolves from the
+ * explicit `base`, then `settings.baseBranch`, then the repository's default
+ * branch; lanes default to every pool branch not already merged into it. The
+ * repository's primary root worktree is probed only read-only; if it is
+ * dirty a warning rides back with the plan (probes are content-based and
+ * unaffected by working-tree state).
+ * @param git - the git service.
+ * @param cwd - any checkout (main or worktree) of the target repository.
+ * @param options - `base`, `branches`, `settings` (root + base branch), `signal`.
+ * @returns the ready-to-execute merge plan.
+ */
+async function mergePlanWorktrees(
+  git: GitService,
+  cwd: string,
+  options: { base?: string; branches?: string[]; settings?: WorktreeSettings; signal?: AbortSignal },
+): Promise<WorktreeMergePlan> {
+  abortGuard(options.signal)
+  const settings = options.settings ?? {}
+  const repoRoot = await primaryRepoRoot(git, cwd, options.signal)
+  const poolRoot = resolveWorktreePoolRoot(settings, repoRoot)
+  const warnings: string[] = []
+  if (!(await isClean(git, repoRoot, options.signal))) {
+    warnings.push(`the primary worktree at ${repoRoot} is dirty; probes are content-based and unaffected, but commits there are not part of this plan`)
+  }
+  const target = await resolveTarget(git, repoRoot, options.base, settings, options.signal)
+  await verifyBranchExists(git, repoRoot, target, options.signal)
+  let branches = options.branches
+  if (branches === undefined || branches.length === 0) {
+    branches = await poolCutBranches(git, repoRoot, poolRoot, options.signal)
+  }
+  if (branches.length === 0) {
+    return { target, lanes: [], skipped: [], order: [], commands: [], warnings }
+  }
+  const plan = await planMerges(git, repoRoot, target, branches, options.signal)
+  return { ...plan, warnings: [...warnings, ...plan.warnings] }
+}
+
+/**
  * Configured pooled-worktree operations owned by one {@link GitService}.
  *
  * Consumers receive this namespace from `ctx.git.worktrees`; settings are
@@ -1714,5 +2008,22 @@ export class GitWorktrees {
     },
   ): Promise<WorktreeDestroyResult> {
     return destroyWorktree(this.git, cwd, { ...options, settings: this.settings })
+  }
+
+  /**
+   * Plan the merges of parallel task lanes back into a base branch. READ-ONLY
+   * against every branch: only probes run (`rev-list`, `diff --numstat`,
+   * `merge-base`, `merge-tree`) — no merge, no checkout outside probes, no
+   * branch mutation. The caller executes the returned commands itself.
+   * @param cwd - any checkout of the repository.
+   * @param options - target base branch, explicit lane branches, and
+   *   cancellation options.
+   * @returns the ready-to-execute merge plan.
+   */
+  mergePlan(
+    cwd: string,
+    options: { base?: string; branches?: string[]; signal?: AbortSignal } = {},
+  ): Promise<WorktreeMergePlan> {
+    return mergePlanWorktrees(this.git, cwd, { ...options, settings: this.settings })
   }
 }
