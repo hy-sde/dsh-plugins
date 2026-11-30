@@ -96,6 +96,20 @@ Mount next to `@deepseek-ai/dsh-tool-subagent` and the `worktree` tool
   config:
     enabled: true
 ```
+Under llm-slots admission control, capacity-aware wave sizing is one switch:
+
+```yaml
+- name: '@hy-sde-org/dsh-orchestration-policy'
+  config:
+    enabled: true
+    maxFanOut: 'auto'
+```
+
+`'auto'` reads the live admission budget each prompt assembly
+(`floor(capacity - running)` clamped to `[1, 8]`, fallback `3` when llm-slots
+is not mounted or admission is disabled) and renders the resolved concrete
+cap into the policy text. Without llm-slots the policy keeps working
+standalone with the fixed default cap.
 
 Every knob is optional and the policy is INERT until `enabled: true`.
 Malformed configuration is an actionable error at LOAD, never a silent

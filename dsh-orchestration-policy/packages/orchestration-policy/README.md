@@ -1,5 +1,6 @@
 # @hy-sde-org/dsh-orchestration-policy
 
+[English](README.md) | [中文](README.zh.md)
 Parallelize-by-default orchestration policy for DeepSeek Harness:
 config-driven fan-out rules, a fail-closed task-isolation guard, review-gate
 posture resolution, and the rendered `orchestration:policy` system-prompt
@@ -76,8 +77,7 @@ parallelize-by-default:
 |---|---|---|
 | `enabled` | `false` | Master switch: guard and prompt text are inert until `true`. |
 | `defaultMode` | `parallel` | Posture for decomposable work: `parallel` (default) or `serial`. |
-| `maxFanOut` | `3` | Ceiling on one fan-out wave; beyond it the remainder is a follow-up wave. |
-| `isolation` | `required` | `required` = fail-closed isolation; `suggested` = prompt-only. |
+| `maxFanOut` | `3` | Ceiling on one fan-out wave; beyond it the remainder is a follow-up wave. A number fixes the cap; `'auto'` sizes waves from the live llm-slots admission budget (`floor(capacity - running)` clamped to `[1, 8]`, fallback `3` when the `modelSlots` service is absent or admission is disabled). The rendered policy text always states the resolved concrete cap. |
 | `enforceWorkspace` | `true` | Whether the seam guard enforces isolation when `isolation: required`. |
 | `serializeReasons` | all four | Accepted reasons to serialize: `same-file-edit`, `semantic-dependency`, `shared-mutable-state`, `incompatible-concurrency`. |
 | `announcePlan` | `true` | Show the captain one plan summary before a wave is dispatched. |
@@ -102,8 +102,7 @@ silently ignored or selected around.
 ```ts
 import {
   resolvePolicyConfig,
-  resolvePosture,
-  OrchestrationPolicyService,
+  resolveFanOutCap,
   OrchestrationPolicyError,
   buildOrchestrationPromptSection,
   buildReportingRules,
@@ -116,13 +115,20 @@ import {
   actionable errors on malformed input (never a silent fallback).
 - `resolvePosture(posture, repoRoot, defaultPosture)` — most-specific matching
   prefix wins, then `*`, then the default (`review-gated`).
+- `resolveFanOutCap(stats, config)` — pure capacity-aware cap resolver for
+  `maxFanOut: 'auto'`: `floor(capacity - running)` clamped to `[1, 8]`,
+  falling back to the configured cap when the admission snapshot is absent,
+  disabled, or non-finite. Unit-testable without a runtime.
 - `OrchestrationPolicyService` — the optional `ctx.orchestrationPolicy`
   service; `assertWorkspace(workspace, providerCanIsolate)` returns a
   warning string when the provider cannot isolate, `undefined` when allowed,
   and throws `OrchestrationPolicyError` when the start violates
   `isolation: required`.
-- `buildOrchestrationPromptSection(config)` / `buildReportingRules(config)` —
-  the rendered `orchestration:policy` section and P3 reporting rules.
+- `buildOrchestrationPromptSection(config, stats?)` / `buildReportingRules(config)` —
+  the rendered `orchestration:policy` section and P3 reporting rules. Pass an
+  llm-slots admission snapshot as the section builder's second argument to
+  render a resolved `maxFanOut: 'auto'` cap; under the `'auto'` mount the
+  plugin re-renders the section at every prompt assembly with live stats.
 - `name` / `inject` / `apply` — the Cordis plugin surface (default export is
   `{ name, inject, apply }`).
 
