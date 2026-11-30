@@ -1,0 +1,25 @@
+# @hy-sde-org/dsh-orchestration-ledger — a durable outcome ledger for ad-hoc
+# (non-graph) subagent waves.
+#
+# The plugin mounts as ONE plain host row next to the subagent runtime. It
+# consumes the deployment's host services — `sessions` (durable log-only
+# 'orchestration/wave' events), `tools`, and `systemPrompt` — so it needs no
+# service or filesystem realm of its own. The `subagents` lifecycle events
+# ('subagent/start' / 'subagent/end') are observed via ctx.on without an
+# inject: any context carrying the events vocabulary works, including a
+# deployment that has no subagent row at all (the ledger simply never sees
+# run edges).
+#
+# The row id carries the `hy-sde-` prefix to avoid clashing with any shipped
+# row of the same name (a duplicate loader id fails the boot); if the
+# deployment already mounts an `orchestration-ledger` row of its own, disable
+# this one or drop the insert and keep the stock row.
+#
+# Override per deployment by patching the row by id:
+#
+#   - id: hy-sde-orchestration-ledger
+#     config:
+#       sessionId: main
+- insert:
+    - id: hy-sde-orchestration-ledger
+      name: '@hy-sde-org/dsh-orchestration-ledger'
