@@ -5,18 +5,20 @@
  * (driven by the same config the guards use).
  */
 
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session'
+import llmSlotsPlugin, { resetGlobalModelSlotGate } from '@hy-sde-org/dsh-llm-slots'
 import policyPackage, {
   DEFAULT_POLICY_CONFIG,
   OrchestrationPolicyError,
   OrchestrationPolicyService,
   buildOrchestrationPromptSection,
   buildReportingRules,
+  resolveFanOutCap,
   resolvePolicyConfig,
   resolvePosture,
 } from '../src/index.ts'
@@ -351,5 +353,151 @@ describe('P3 reporting', () => {
     expect(custom.reporting.forbiddenTerms).toEqual(['qemu'])
     const section = buildOrchestrationPromptSection(custom)
     expect(section.text).toContain('qemu')
+  })
+})
+
+describe('P4 capacity-aware fan-out (resolveFanOutCap)', () => {
+  const fixedConfig = { maxFanOut: 5, maxFanOutMode: 'fixed' as const }
+  const autoConfig = { maxFanOut: 3, maxFanOutMode: 'auto' as const }
+
+  it('returns the fixed cap unchanged regardless of stats', () => {
+    expect(resolveFanOutCap(undefined, fixedConfig)).toBe(5)
+    expect(resolveFanOutCap({ enabled: true, capacity: 64, running: 0 }, fixedConfig)).toBe(5)
+    expect(resolveFanOutCap({ enabled: false, capacity: 2, running: 2 }, fixedConfig)).toBe(5)
+  })
+
+  it('auto derives floor(capacity - running) from an enabled snapshot', () => {
+    expect(resolveFanOutCap({ enabled: true, capacity: 16, running: 13 }, autoConfig)).toBe(3)
+    expect(resolveFanOutCap({ enabled: true, capacity: 16.9, running: 13 }, autoConfig)).toBe(3)
+    expect(resolveFanOutCap({ enabled: true, capacity: 10, running: 0 }, autoConfig)).toBe(8)
+  })
+
+  it('auto falls back to the configured cap without usable stats', () => {
+    expect(resolveFanOutCap(undefined, autoConfig)).toBe(3)
+    expect(resolveFanOutCap(null as never, autoConfig)).toBe(3)
+    expect(resolveFanOutCap({ enabled: false, capacity: 10, running: 0 }, autoConfig)).toBe(3)
+    expect(resolveFanOutCap({ enabled: true, capacity: Number.NaN, running: 0 }, autoConfig)).toBe(3)
+    expect(resolveFanOutCap({ enabled: true, capacity: Number.POSITIVE_INFINITY, running: 0 }, autoConfig)).toBe(3)
+    // A structurally-conforming-but-exotic snapshot still falls back safely.
+    expect(resolveFanOutCap({ enabled: true, capacity: undefined as never, running: 0 }, autoConfig)).toBe(3)
+  })
+
+  it('auto clamps to [1, 8] including negative free capacity', () => {
+    expect(resolveFanOutCap({ enabled: true, capacity: 20, running: 4 }, autoConfig)).toBe(8)
+    expect(resolveFanOutCap({ enabled: true, capacity: 4, running: 7 }, autoConfig)).toBe(1)
+    expect(resolveFanOutCap({ enabled: true, capacity: 2, running: 1 }, autoConfig)).toBe(1)
+  })
+})
+
+describe('P4 prompt rendering under maxFanOut: auto', () => {
+  it('renders the resolved concrete cap in the fan-out rule', () => {
+    const section = buildOrchestrationPromptSection(
+      resolvePolicyConfig({ enabled: true, maxFanOut: 'auto' }),
+      { enabled: true, capacity: 10, running: 0 },
+    )
+    expect(section.text).toContain('up to 8 per wave')
+    expect(section.text).toContain("capacity-aware `maxFanOut: 'auto'`")
+    expect(section.text).toContain('fallback 3 when admission stats are unavailable')
+  })
+
+  it('renders the fallback cap when stats are unavailable', () => {
+    const section = buildOrchestrationPromptSection(resolvePolicyConfig({ enabled: true, maxFanOut: 'auto' }))
+    expect(section.text).toContain('up to 3 per wave')
+    expect(section.text).toContain('fallback 3')
+  })
+
+  it('keeps the fixed-cap wording identical when auto is not set', () => {
+    const section = buildOrchestrationPromptSection(resolvePolicyConfig({ enabled: true, maxFanOut: 3 }))
+    expect(section.text).toContain('up to 3 per wave')
+    expect(section.text).not.toContain('capacity-aware')
+  })
+
+  it('resolves maxFanOut mode + fallback through resolvePolicyConfig', () => {
+    const auto = resolvePolicyConfig({ enabled: true, maxFanOut: 'auto' })
+    expect(auto.maxFanOutMode).toBe('auto')
+    expect(auto.maxFanOut).toBe(3)
+    const fixed = resolvePolicyConfig({ enabled: true, maxFanOut: 4 })
+    expect(fixed.maxFanOutMode).toBe('fixed')
+    expect(fixed.maxFanOut).toBe(4)
+    const defaulted = resolvePolicyConfig({ enabled: true })
+    expect(defaulted.maxFanOutMode).toBe('fixed')
+    expect(defaulted.maxFanOut).toBe(3)
+    expect(() => resolvePolicyConfig({ maxFanOut: 'sometimes' as never })).toThrow(/positive integer or 'auto'/)
+  })
+})
+
+describe('P4 mount with the real llm-slots admission gate', () => {
+  beforeEach(() => {
+    resetGlobalModelSlotGate()
+  })
+
+  async function mountPolicy(config: Parameters<typeof resolvePolicyConfig>[0] = {}): Promise<Context> {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(llmSlotsPlugin, { capacity: 10 })
+    await ctx.plugin(policyPackage, config)
+    return ctx
+  }
+
+  it('auto resolves the cap from live modelSlots stats at section render time', async () => {
+    const ctx = await mountPolicy({ enabled: true, maxFanOut: 'auto' })
+    try {
+      expect(ctx.modelSlots.stats()).toEqual({ enabled: true, capacity: 10, running: 0, waiting: 0, acquiredTotal: 0 })
+      const assembly = await ctx.systemPrompt.assemble()
+      const policySection = assembly.sections.find(section => section.name === 'orchestration:policy')
+      expect(policySection?.text).toContain('up to 8 per wave') // floor(10 - 0) → clamped 8
+      ctx.modelSlots.setCapacity(6)
+      const shrunk = await ctx.systemPrompt.assemble()
+      const shrunkSection = shrunk.sections.find(section => section.name === 'orchestration:policy')
+      expect(shrunkSection?.text).toContain('up to 6 per wave') // floor(6 - 0) = 6
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('auto falls back to 3 when admission is disabled at render time', async () => {
+    const ctx = await mountPolicy({ enabled: true, maxFanOut: 'auto' })
+    try {
+      ctx.modelSlots.setEnabled(false)
+      const assembly = await ctx.systemPrompt.assemble()
+      const policySection = assembly.sections.find(section => section.name === 'orchestration:policy')
+      expect(policySection?.text).toContain('up to 3 per wave')
+      expect(policySection?.text).toContain('fallback 3')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps the fixed cap when maxFanOut is a number (llm-slots mounted but unused)', async () => {
+    const ctx = await mountPolicy({ enabled: true, maxFanOut: 2 })
+    try {
+      const assembly = await ctx.systemPrompt.assemble()
+      const policySection = assembly.sections.find(section => section.name === 'orchestration:policy')
+      expect(policySection?.text).toContain('up to 2 per wave')
+      expect(policySection?.text).not.toContain('capacity-aware')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps the policy standalone: no modelSlots service → fallback cap, no throw', async () => {
+    const ctx = new Context()
+    try {
+      await ctx.plugin(LlmRuntime)
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(SystemPrompt)
+      await ctx.plugin(policyPackage, { enabled: true, maxFanOut: 'auto' })
+      const service = ctx.get('orchestrationPolicy') as OrchestrationPolicyService | undefined
+      expect(service).toBeDefined()
+      const assembly = await ctx.systemPrompt.assemble()
+      const policySection = assembly.sections.find(section => section.name === 'orchestration:policy')
+      expect(policySection?.text).toContain('up to 3 per wave')
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })

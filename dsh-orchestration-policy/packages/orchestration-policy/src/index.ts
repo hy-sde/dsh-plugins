@@ -17,6 +17,11 @@
  *    (fail-closed); a provider that cannot honor `workspace` degrades to a
  *    REPORTED warning, never a silent ignore.
  *
+ * P4 capacity-aware sizing: `maxFanOut: 'auto'` sizes each fan-out wave from
+ * the live llm-slots admission snapshot (`ctx.modelSlots`, read
+ * opportunistically — never required); absent stats fall back to the fixed
+ * default cap, and the policy keeps working standalone.
+ *
  * Precedence is fixed (firstmate precedence): explicit captain instruction in
  * the moment > configured rule > configured default > built-in default.
  * Malformed configuration is an actionable error, never a silent fallback.
@@ -42,8 +47,8 @@ export interface OrchestrationPolicyConfig {
   enabled?: boolean
   /** Default posture for work that decomposes (default `parallel`). */
   defaultMode?: 'parallel' | 'serial'
-  /** Ceiling on one fan-out wave; beyond it the remainder is a follow-up wave (default 3). */
-  maxFanOut?: number
+  /** Ceiling on one fan-out wave; beyond it the remainder is a follow-up wave. A number fixes the cap; `'auto'` sizes waves from the live llm-slots admission budget (default 3). */
+  maxFanOut?: number | 'auto'
   /** `required` = fail-closed isolation; `suggested` = prompt-only (default `required`). */
   isolation?: 'required' | 'suggested'
   /** Whether the seam guard enforces isolation when `isolation: required` (default true). */
@@ -137,7 +142,10 @@ export const DEFAULT_KNOWLEDGE_ONLY = ['investigate', 'diagnose', 'plan', 'audit
 export interface ResolvedPolicyConfig {
   enabled: boolean
   defaultMode: 'parallel' | 'serial'
+  /** Effective ceiling on one fan-out wave: the fixed cap, or (under `'auto'`) the {@link FANOUT_AUTO_FALLBACK} used when admission stats are unavailable. */
   maxFanOut: number
+  /** Whether `maxFanOut` is a fixed number or capacity-aware `'auto'` (resolved per assembly from llm-slots stats). */
+  maxFanOutMode: 'fixed' | 'auto'
   isolation: 'required' | 'suggested'
   enforceWorkspace: boolean
   serializeReasons: SerializeReason[]
@@ -151,6 +159,7 @@ export const DEFAULT_POLICY_CONFIG: ResolvedPolicyConfig = {
   enabled: false,
   defaultMode: 'parallel',
   maxFanOut: 3,
+  maxFanOutMode: 'fixed',
   isolation: 'required',
   enforceWorkspace: true,
   serializeReasons: [...SERIALIZE_REASONS],
@@ -171,6 +180,15 @@ export const DEFAULT_POLICY_CONFIG: ResolvedPolicyConfig = {
   },
 }
 
+/** Lower bound of the capacity-aware fan-out cap (`maxFanOut: 'auto'`). */
+export const FANOUT_CAP_MIN = 1
+
+/** Upper bound of the capacity-aware fan-out cap (`maxFanOut: 'auto'`). */
+export const FANOUT_CAP_MAX = 8
+
+/** Fallback fan-out cap for `maxFanOut: 'auto'` when llm-slots admission stats are unavailable (equals the fixed default). */
+export const FANOUT_AUTO_FALLBACK = 3
+
 /** The SCHEMA-DEFAULT review gate, shared by resolution and the service. */
 function defaultReviewGate(): ResolvedReviewGateConfig {
   return {
@@ -185,9 +203,12 @@ function defaultReviewGate(): ResolvedReviewGateConfig {
 
 /** Validate + resolve partial config; malformed input throws an actionable error. */
 export function resolvePolicyConfig(config: OrchestrationPolicyConfig = {}): ResolvedPolicyConfig {
-  if (config.maxFanOut !== undefined && (!Number.isInteger(config.maxFanOut) || config.maxFanOut < 1)) {
+  if (
+    config.maxFanOut !== undefined && config.maxFanOut !== 'auto'
+    && (!Number.isInteger(config.maxFanOut) || config.maxFanOut < 1)
+  ) {
     throw new Error(
-      `orchestration-policy: \`maxFanOut\` must be a positive integer (got ${JSON.stringify(config.maxFanOut)})`,
+      `orchestration-policy: \`maxFanOut\` must be a positive integer or 'auto' (got ${JSON.stringify(config.maxFanOut)})`,
     )
   }
   const ISOLATION_MODES = ['required', 'suggested'] as const
@@ -292,13 +313,62 @@ export function resolvePolicyConfig(config: OrchestrationPolicyConfig = {}): Res
       knowledgeOnly = scout.knowledgeOnly
     }
   }
+  const maxFanOutMode = config.maxFanOut === 'auto' ? 'auto' : 'fixed'
+  const maxFanOut = config.maxFanOut === 'auto' ? FANOUT_AUTO_FALLBACK : (config.maxFanOut ?? DEFAULT_POLICY_CONFIG.maxFanOut)
   return {
     ...DEFAULT_POLICY_CONFIG,
     ...config,
+    maxFanOut,
+    maxFanOutMode,
     reviewGate,
     scoutPolicy: { knowledgeOnly },
     reporting,
   }
+}
+
+/**
+ * Structural subset of the llm-slots admission snapshot the resolver reads
+ * (`ctx.modelSlots.stats()`). The policy deliberately carries NO dependency on
+ * `@hy-sde-org/dsh-llm-slots` — any object with this shape works, and an
+ * absent service simply passes `undefined`.
+ */
+export interface FanOutCapStats {
+  /** Whether admission is currently enforced. */
+  enabled: boolean
+  /** Current host-wide concurrent model-slot budget. */
+  capacity: number
+  /** Slots currently held by in-flight model calls. */
+  running: number
+}
+
+/**
+ * Resolve the effective fan-out cap for one wave (P4 capacity-aware sizing).
+ *
+ * Pure and synchronous — takes a stats snapshot plus the resolved config, so
+ * it is unit-testable without a runtime. A fixed `maxFanOut` wins unchanged;
+ * the `'auto'` mode derives the cap from the llm-slots admission snapshot as
+ * `floor(capacity - running)` clamped to `[FANOUT_CAP_MIN, FANOUT_CAP_MAX]`,
+ * falling back to the configured cap (under `'auto'` resolution that is
+ * {@link FANOUT_AUTO_FALLBACK}, the fixed default) whenever the snapshot is
+ * absent or unusable (no service, disabled gate, non-finite counters). Never
+ * throws.
+ * @param stats - optional llm-slots admission snapshot; `maxFanOut: 'auto'` resolves the cap from it (omitted = the fallback cap).
+ * @param config - the resolved policy config (only `maxFanOut`/`maxFanOutMode` are read).
+ * @returns the effective wave cap.
+ */
+export function resolveFanOutCap(
+  stats: FanOutCapStats | undefined,
+  config: Pick<ResolvedPolicyConfig, 'maxFanOut' | 'maxFanOutMode'>,
+): number {
+  if (config.maxFanOutMode !== 'auto') return config.maxFanOut
+  if (
+    stats == null || stats.enabled !== true
+    || !Number.isFinite(stats.capacity) || !Number.isFinite(stats.running)
+  ) {
+    return config.maxFanOut
+  }
+  const free = Math.floor(stats.capacity - stats.running)
+  return Math.min(FANOUT_CAP_MAX, Math.max(FANOUT_CAP_MIN, free))
 }
 
 /** The SCHEMA-DEFAULT reporting config, shared by resolution and the service. */
@@ -388,11 +458,6 @@ function reasonText(reasons: readonly SerializeReason[]): string {
 }
 
 /**
- * Build the orchestration policy prompt section from resolved config.
- * @param config - resolved policy configuration.
- * @returns the {@link PromptSection} to register (empty text when disabled).
- */
-/**
  * The P3 reporting contract as prompt rules. Empty under `mode: 'verbose'`
  * (today's behavior); otherwise one block: one summary per wave, the
  * needs-you taxonomy, the per-task detail knob, and the forbidden mechanics
@@ -414,8 +479,14 @@ export function buildReportingRules(config: ResolvedReportingConfig): string[] {
   ]
 }
 
-export function buildOrchestrationPromptSection(config: ResolvedPolicyConfig = DEFAULT_POLICY_CONFIG): PromptSection {
-  if (!config.enabled) return { name: SECTION_NAME, order: SECTION_ORDER, text: '' }
+/**
+ * Render the orchestration policy TEXT (no section wrapper) from resolved
+ * config plus an optional admission snapshot. Empty string when disabled;
+ * the section builder delegates here, and the `maxFanOut: 'auto'` mount
+ * re-renders at every assembly with a fresh snapshot.
+ */
+export function renderOrchestrationPolicyText(config: ResolvedPolicyConfig, stats?: FanOutCapStats): string {
+  if (!config.enabled) return ''
   const mode = config.defaultMode === 'parallel'
     ? 'Fan out independent chunks as isolated task children; today\'s serial behavior is the exception.'
     : 'Run work serially unless a chunk is clearly independent — parallel is opt-in.'
@@ -426,11 +497,15 @@ export function buildOrchestrationPromptSection(config: ResolvedPolicyConfig = D
   const plan = config.announcePlan
     ? 'Announce the plan once before dispatch: N isolated tasks, what each owns, expected overlap (rare), who merges. One summary — never per-child chatter in the captain-facing thread.'
     : ''
+  const fanOutCap = resolveFanOutCap(stats, config)
+  const autoNote = config.maxFanOutMode === 'auto'
+    ? ` (capacity-aware \`maxFanOut: 'auto'\` — sized from the model-slot admission budget; fallback ${config.maxFanOut} when admission stats are unavailable)`
+    : ''
   const rules: string[] = [
     '1. Classify before doing: independent chunks (different files/subsystems, no shared mutable state, no ordering) or one unit of work.',
     `2. Serialize ONLY for a true dependency — the accepted reasons are:\n${reasons}`,
     '   Same-file edits ALONE are not a reason to serialize: split by intent and merge; a shared-file edit with conflicting intent is `incompatible-concurrency`.',
-    `3. Fan out: per chunk \`worktree acquire --branch <task>\` then \`subagent { workspace: <lease path> }\` — parallel, up to ${config.maxFanOut} per wave; beyond that announce the rest as a follow-up wave.`,
+    `3. Fan out: per chunk \`worktree acquire --branch <task>\` then \`subagent { workspace: <lease path> }\` — parallel, up to ${fanOutCap} per wave${autoNote}; beyond that announce the rest as a follow-up wave.`,
     isolation,
     '4. Steer with `send_message` at the nearest step boundary; `interrupt_agent` cancels; `list_agents` shows the fleet. Collect every child before merging; release each lease after its child settles — never `force` a release without the captain\'s explicit word.',
   ]
@@ -450,7 +525,7 @@ export function buildOrchestrationPromptSection(config: ResolvedPolicyConfig = D
   post.push(
     `Knowledge-only intents (${config.scoutPolicy.knowledgeOnly.join(', ')}) produce investigation notes, not PR-shaped changes.`,
   )
-  const text = [
+  return [
     '# Orchestration policy (parallelize-by-default)',
     `Goal: same quality, more velocity, less captain cognitive load. ${mode}`,
     '',
@@ -458,7 +533,16 @@ export function buildOrchestrationPromptSection(config: ResolvedPolicyConfig = D
     ...post,
     plan,
   ].filter(Boolean).join('\n')
-  return { name: SECTION_NAME, order: SECTION_ORDER, text }
+}
+
+/**
+ * Build the orchestration policy prompt section from resolved config.
+ * @param config - resolved policy configuration.
+ * @param stats - optional llm-slots admission snapshot; `maxFanOut: 'auto'` resolves the cap from it (omitted = the fallback cap).
+ * @returns the {@link PromptSection} to register (empty text when disabled).
+ */
+export function buildOrchestrationPromptSection(config: ResolvedPolicyConfig = DEFAULT_POLICY_CONFIG, stats?: FanOutCapStats): PromptSection {
+  return { name: SECTION_NAME, order: SECTION_ORDER, text: renderOrchestrationPolicyText(config, stats) }
 }
 
 /** Cordis plugin name for loader diagnostics. */
@@ -468,7 +552,30 @@ export const name = 'orchestration-policy'
 export const inject = ['systemPrompt']
 
 /**
+ * Read the live llm-slots admission snapshot for capacity-aware fan-out
+ * sizing. Opportunistic `ctx.get` (never inject): an absent or non-conforming
+ * `modelSlots` service degrades to `undefined` — the policy keeps working
+ * standalone and `maxFanOut: 'auto'` falls back to its documented cap.
+ */
+function modelSlotsStatsOf(ctx: Context): FanOutCapStats | undefined {
+  const slots = ctx.get('modelSlots') as { stats?: () => FanOutCapStats } | null | undefined
+  if (slots == null || typeof slots.stats !== 'function') return undefined
+  try {
+    return slots.stats()
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Mount the policy: register the service and the prompt section.
+ *
+ * Under `maxFanOut: 'auto'` the section text is registered as a PROVIDER
+ * (not static text): every prompt assembly re-reads the live llm-slots
+ * admission snapshot, so waves resize with the current admission budget. The
+ * provider never throws — stats failures degrade to the fallback cap inside
+ * {@link resolveFanOutCap}.
+ *
  * @param ctx - agent-plane plugin context (injects `systemPrompt`).
  * @param config - plugin configuration (see {@link OrchestrationPolicyConfig}).
  */
@@ -476,7 +583,15 @@ export function apply(ctx: Context, config: OrchestrationPolicyConfig = {}): voi
   // Resolve eagerly so malformed config fails at LOAD, not at first start.
   const resolved = resolvePolicyConfig(config)
   new OrchestrationPolicyService(ctx, config)
-  ctx.systemPrompt.section(buildOrchestrationPromptSection(resolved))
+  if (resolved.maxFanOutMode !== 'auto') {
+    ctx.systemPrompt.section(buildOrchestrationPromptSection(resolved))
+    return
+  }
+  ctx.systemPrompt.section({
+    name: SECTION_NAME,
+    order: SECTION_ORDER,
+    text: () => renderOrchestrationPolicyText(resolved, modelSlotsStatsOf(ctx)),
+  })
 }
 
 export default { name, inject, apply }
