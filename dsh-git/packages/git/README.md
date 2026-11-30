@@ -16,7 +16,7 @@ directly.
   repo discovery, newline-safe `joinPatches`, HEAD stat-poll `watch`).
 - `withRepoLock` — in-process per-repository mutation queue (`repo-lock`).
 - `ctx.git.worktrees` — configured `acquire` / `acquireOwned` / `release` /
-  `list` / `verify` / `sweep` / `prune` / `destroy` operations over one
+  `list` / `verify` / `sweep` / `prune` / `destroy` / `mergePlan` operations over one
   durable-lease pool. `acquireOwned` atomically adopts a stable owner across
   restarts while preserving the pool's random lease id. New slots use
   copy-on-write filesystem clones by default when APFS clonefile or Linux

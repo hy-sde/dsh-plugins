@@ -86,7 +86,9 @@ dsh --version
   durable leases and persisted lifecycle phases (firstmate/treehouse model):
   `acquire` (named `--branch` support for PR/push flows), `release`
   (lease-checked, dirty/leased slots refused), `list`, `prune`, and `destroy`
-  with dry-run defaults. New slots use copy-on-write filesystem clones by
+  with dry-run defaults, plus a read-only `merge-plan` preview across the
+  pool cut-branches (ahead/behind, files, overlaps, merge-tree conflicts, a
+  conflict-minimizing order, and ready-to-paste commands it never executes). New slots use copy-on-write filesystem clones by
   default when APFS clonefile or Linux reflink support is available;
   `worktreeCoWShare` can warm gitignored directories into the persistent
   template. Pass the lease `path` as a subagent task's workspace and
