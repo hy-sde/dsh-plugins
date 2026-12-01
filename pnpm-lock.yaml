@@ -1395,6 +1395,9 @@ importers:
       '@deepseek-ai/dsh-tools':
         specifier: ^0.2.3-alpha.2
         version: 0.2.3-alpha.2(a9d2bd7b22a2f7334e572a29a081997e)
+      '@deepseek-ai/dsh-user-approval':
+        specifier: ^0.2.3-alpha.2
+        version: 0.2.3-alpha.2(12b2f558630ae3c4a5571f0bf59f5875)
       '@types/node':
         specifier: ^24.12.4
         version: 24.13.3
