@@ -16,8 +16,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import { openReads } from './reads.ts'
-import type { OrchestrationPolicyService } from './orchestration-policy.ts'
-import { resolvePosture } from './orchestration-policy.ts'
+import type { OrchestrationPolicyService } from '@hy-sde-org/dsh-orchestration-policy'
+import { resolvePosture } from '@hy-sde-org/dsh-orchestration-policy'
 import { decidePushGate, headOf, indexTreeOf, latestStagedVerdict } from './push-gate.ts'
 import {
   formatCommitMessage,
@@ -37,7 +37,7 @@ const COMMIT_TYPES: readonly CommitType[] = [...conventional.COMMIT_TYPE_ORDER]
 
 /** Call working directory resolution shared by the git tools. */
 /** Read the optional policy service; the gate is active only when the policy is enabled and its gate is on. */
-export function reviewGateOf(ctx: Context): import('./orchestration-policy.ts').ResolvedReviewGateConfig | undefined {
+export function reviewGateOf(ctx: Context): import('@hy-sde-org/dsh-orchestration-policy').ResolvedReviewGateConfig | undefined {
   const policy = ctx.get('orchestrationPolicy') as OrchestrationPolicyService | undefined
   if (policy === undefined || !policy.config.enabled) return undefined
   return policy.config.reviewGate.enabled ? policy.config.reviewGate : undefined

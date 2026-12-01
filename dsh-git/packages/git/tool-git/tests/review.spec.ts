@@ -18,7 +18,7 @@ import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import * as Git from '@hy-sde-org/dsh-git'
 import toolGitPackage from '@hy-sde-org/dsh-tool-git'
 import LocalSpillStore from '@deepseek-ai/dsh-spill-local'
-import orchestrationPolicyPackage from '../src/orchestration-policy.ts'
+import orchestrationPolicyPackage from '@hy-sde-org/dsh-orchestration-policy'
 import {
   toPriority,
   sliceByWeight,

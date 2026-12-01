@@ -22,7 +22,7 @@ import { Context } from '@deepseek-ai/cordis'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import * as Git from '@hy-sde-org/dsh-git'
 import toolGitPackage from '@hy-sde-org/dsh-tool-git'
-import policyPackage from '../src/orchestration-policy.ts'
+import policyPackage from '@hy-sde-org/dsh-orchestration-policy'
 import { clearReviewVerdicts, recordReviewVerdict } from '../src/push-gate.ts'
 
 let dir: string
