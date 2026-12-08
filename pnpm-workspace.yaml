@@ -1,4 +1,5 @@
 packages:
+  - "dsh-genui-enhanced"
   - "dsh-*/packages/*"
   - "dsh-av/packages/*/*"
   - "dsh-browser/packages/*/*"
