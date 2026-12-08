@@ -296,8 +296,8 @@ importers:
         specifier: 2.1.0
         version: 2.1.0(echarts@6.1.0)
       effect:
-        specifier: 4.1.6
-        version: 4.1.6
+        specifier: ^4.2.1
+        version: 4.2.1
       jsdom:
         specifier: ^31.0.1
         version: 31.0.1
@@ -4244,8 +4244,8 @@ packages:
   echarts@6.1.0:
     resolution: {integrity: sha512-q0yaFPggC9FUdsWH4blavRWFmxdrIodbkoKNAjJudAI6CA9gNPxHtV2RcZNEepZVlk4yvBYkOkbk6HIVpIyHZA==}
 
-  effect@4.1.6:
-    resolution: {integrity: sha512-P3CxMsdcSCle/7/FnPILd9GJkNqGtduKam2LX9Xsb8LoOjmeQ9Kmsuh16JwtIthaxLyiTCOzUUt+PZsXIohl+A==}
+  effect@4.2.1:
+    resolution: {integrity: sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==}
 
   empathic@2.1.0:
     resolution: {integrity: sha512-AnfC1ATldl49/cvZdLPDjBfrRNwbDO05aibiOtzQu3qtlbJtomNLhF30HEtn/7iBz50dlMECqATo3fG0LrdEgw==}
@@ -7932,7 +7932,7 @@ snapshots:
       tslib: 2.3.0
       zrender: 6.1.0
 
-  effect@4.1.6: {}
+  effect@4.2.1: {}
 
   empathic@2.1.0: {}
 
