@@ -1,10 +1,15 @@
 # Plugin publication tracker (audited 2026-09-08; full 0.1.6-alpha.2 release published 2026-09-15;
 # 0.1.6-alpha.2 release published 2026-09-20 (40 @hy-sde-org/dsh-* packages, via av-injected NODE_AUTH_TOKEN)
 #
-## PENDING PUBLICATION: 44 of the 46 @hy-sde-org/dsh-* workspace packages at 0.3.0-rc.1
-##   (2026-12-15, harness 0.3.0-rc.1-parity wave: 45 members 0.2.3-alpha.2 → 0.3.0-rc.1
-##   (incl. dsh-orchestration-ledger); dsh-genui stays on its independent 0.16.0 line with
-##   peer ranges adding ^0.3.0-rc.1; dsh-logseq-memory-sync stays private/unpublished).
+## LAST PUBLISHED: 44 of the 46 @hy-sde-org/dsh-* workspace packages at 0.3.0-rc.1
+##   (2026-12-16, harness 0.3.0-rc.1-parity wave: 44 public members at 0.3.0-rc.1
+##   published to npm via av-injected NODE_AUTH_TOKEN per-package release-public.sh
+##   flow: sync-mirrors 27/27 → serial check 44/44 → publish 44/44 → post-publish
+##   mirror sync; 44/44 confirmed present via npm view --prefer-online after the known
+##   stale-CDN window. dsh-genui stays on its independent 0.16.0 line (unpublished);
+##   dsh-logseq-memory-sync stays private/unpublished. Release-gate fix shipped in the
+##   wave: added the dsh-orchestration-ledger container README/LICENSE/THIRD-PARTY-
+##   NOTICES, then restarted the serial flow to 44/44 green.
 ##   @deepseek-ai/dsh-* peers/deps → ^0.3.0-rc.1 (362 ranges), vendor pins realigned to
 ##   upstream 0.3.0-rc.1: cordis ~4.2.0 / schemastery ~3.20.0 / loader ~1.2.0 /
 ##   include ~1.2.0, minimumReleaseAgeExclude now 93 @deepseek-ai/dsh-* entries ending
@@ -22,8 +27,6 @@
 ##   for the tool-edit ToolCallId import declared; async projection
 ##   registration awaited in graph-projection, Cordis emit error isolation in
 ##   tool-subagent-report specs.
-##   npm publish pending - run the release-public.sh flow (sync-mirrors → serial check →
-##   per-package publish) when ready.
 ## LAST PUBLISHED: 43 of the 44 @hy-sde-org/dsh-* workspace packages at 0.2.3-alpha.2
 ##   (2026-11-29, harness 0.2.3-alpha.2-parity wave: 43 public members 0.2.2-rc.5 →
 ##   0.2.3-alpha.2 published to npm (43/43 confirmed via npm view --prefer-online after
