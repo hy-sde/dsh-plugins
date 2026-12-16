@@ -16,9 +16,10 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import { Context } from '@deepseek-ai/cordis'
 import type { KernelSandboxProvider } from '../src/core/kernel.ts'
 import * as Kernels from '../src/index.ts'
@@ -431,11 +432,12 @@ describe('review regressions — per-conversation session identity (finding 1)',
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime, {})
     await ctx.plugin(NativeToolExecutor)
-    const fiber = ctx.plugin(Kernels, { languages: ['python', 'typescript'], snapshotDir: tempSnapshotDir() })
+    const fiber = await ctx.plugin(Kernels, { languages: ['python', 'typescript'], snapshotDir: tempSnapshotDir() })
     try {
       const call = async (name: string, args: unknown, conversation: string) => {
         // 0.2.2 dispatches whole model batches; unwrap the single result.
@@ -467,6 +469,7 @@ describe('review regressions — per-conversation session identity (finding 1)',
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime, {})
@@ -476,7 +479,7 @@ describe('review regressions — per-conversation session identity (finding 1)',
         throw new Error('workspace is unavailable')
       },
     } as never)
-    const fiber = ctx.plugin(Kernels, { languages: ['python'], snapshotDir: tempSnapshotDir() })
+    const fiber = await ctx.plugin(Kernels, { languages: ['python'], snapshotDir: tempSnapshotDir() })
     try {
       const batch = await ctx.tools.execute({
         calls: [{ type: 'tool-call' as const, id: ToolCallId('rr-working-directory-failure'), name: 'run_kernel_code', arguments: JSON.stringify({ language: 'python', code: '1 + 1' }) }],

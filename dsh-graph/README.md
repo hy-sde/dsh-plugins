@@ -94,7 +94,8 @@ The group ships no bundle patch: mount by adding the package rows to a profile c
 # agent preset composition for the graph root session
 - id: tool-graph
   name: '@hy-sde-org/dsh-tool-graph'
-- name: '@deepseek-ai/dsh-session'
+- name: '@deepseek-ai/dsh-session-store'
+- name: '@deepseek-ai/dsh-session-data-persisted'
 - name: '@deepseek-ai/dsh-session-projection'
 - name: '@hy-sde-org/dsh-graph-projection'   # registers only when the registry is present
 ```

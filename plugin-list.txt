@@ -1,6 +1,29 @@
 # Plugin publication tracker (audited 2026-09-08; full 0.1.6-alpha.2 release published 2026-09-15;
 # 0.1.6-alpha.2 release published 2026-09-20 (40 @hy-sde-org/dsh-* packages, via av-injected NODE_AUTH_TOKEN)
 #
+## PENDING PUBLICATION: 44 of the 46 @hy-sde-org/dsh-* workspace packages at 0.3.0-rc.1
+##   (2026-12-15, harness 0.3.0-rc.1-parity wave: 45 members 0.2.3-alpha.2 → 0.3.0-rc.1
+##   (incl. dsh-orchestration-ledger); dsh-genui stays on its independent 0.16.0 line with
+##   peer ranges adding ^0.3.0-rc.1; dsh-logseq-memory-sync stays private/unpublished).
+##   @deepseek-ai/dsh-* peers/deps → ^0.3.0-rc.1 (362 ranges), vendor pins realigned to
+##   upstream 0.3.0-rc.1: cordis ~4.2.0 / schemastery ~3.20.0 / loader ~1.2.0 /
+##   include ~1.2.0, minimumReleaseAgeExclude now 93 @deepseek-ai/dsh-* entries ending
+##   || 0.3.0-rc.1, explicit overrides pin all 93 resolved harness packages to 0.3.0-rc.1
+##   (upstream 0.3.0-rc.2 also published), dsh-web-search-public package-lock regenerated
+##   to rc.1, pnpm-lock refreshed (zero rc.2 refs). Upstream API adaptations: session
+##   store/data split (tests mount MemorySessionDataService and create live/unpublished
+##   sessions; added session-store/testkit/session-data-persisted devDeps; graph-projection
+##   loader proof + README composition rows), tool-executor-native → tool-registry-native,
+##   ToolsService.schemas → getAll, AssembleContext.toolSet removal in tool-library-search,
+##   SessionOrigin (including side/rewind) carried in memory-extraction snapshots like
+##   the fork, tool-git read facade resolves ctx.git only (pi-vcs read preference
+##   removed), dead device-catalog shims/markers removed from tool-openwiki,
+##   tool-codebase-memory, tool-library-search, and tool-tsfork, and the dsh-llm peer
+##   for the tool-edit ToolCallId import declared; async projection
+##   registration awaited in graph-projection, Cordis emit error isolation in
+##   tool-subagent-report specs.
+##   npm publish pending - run the release-public.sh flow (sync-mirrors → serial check →
+##   per-package publish) when ready.
 ## LAST PUBLISHED: 43 of the 44 @hy-sde-org/dsh-* workspace packages at 0.2.3-alpha.2
 ##   (2026-11-29, harness 0.2.3-alpha.2-parity wave: 43 public members 0.2.2-rc.5 →
 ##   0.2.3-alpha.2 published to npm (43/43 confirmed via npm view --prefer-online after
@@ -116,50 +139,52 @@
 ## NOTE: scripts/publish-all.sh dies at the first already-published package; the per-package
 ## release-public.sh lane (E404 check per pkg) is the one that tolerates partial states.
 ## PREVIOUS release: all 31 at 0.1.7-rc.2 (2026-09-28)
-dsh-av  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-browser  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-code-runtime-kernels  0.2.3-alpha.2   # PUBLISHED 2026-09-30; was 0.2.0-rc.2.1 — deployed in ~/.dsh/profiles/web via npm layer (Route B)
-dsh-fs-archive  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-git  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-graph-control  0.2.3-alpha.2     # back-ported 2026-09-09 from fork (Maka No. 1)
-dsh-graph-projection  0.2.3-alpha.2     # back-ported 2026-09-09 from fork (Maka No. 1)
-dsh-internal-urls  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-llm-slots  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-logseq-graph  0.2.3-alpha.2     # name verified: dsh-logseq/packages/logseq/logseq-graph
-dsh-logseq-memory-sync  0.2.3-alpha.2     # new family dsh-logseq-memory-sync/packages/logseq-memory/memory-sync; two-way memory↔logseq projection (first publish pending)
-dsh-openwiki  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-orchestration-policy  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-pi-durable  0.2.3-alpha.2   # PUBLISHED 2026-10-25 (earendil 1.4.0 update, release-public.sh, engine+tool)
-dsh-session-url  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-tool-ast  0.2.3-alpha.2   # PUBLISHED 2026-10-03 (issue #1 ast_edit hardening: path required + unknown-arg rejection + targets echo)
-dsh-tool-codebase-memory  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-dap  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-hashline  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-tool-library-search  0.2.3-alpha.2     # new package name — first publish landed as `latest` (npmjs can lag a new-name packument for minutes)
-dsh-tool-subagent-report  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-tool-tsfork  0.2.3-alpha.2     # PUBLISHED 2026-10-12 (npm-parity wave, first publish; tsfork_status/tsfork_check devices)
-dsh-vcs  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-web-search-public  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-zstd-frame  0.2.3-alpha.2     # PUBLISHED 2026-09-30
-dsh-tool-av  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-tool-browser  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-tool-git  0.2.3-alpha.2     # nested member dsh-git/packages/git/tool-git (test parity package, deps: dsh-git workspace:*)
-dsh-graph-stream  0.2.3-alpha.2     # back-ported 2026-09-09 from fork (Maka No. 1)
-dsh-graph-wakes  0.2.3-alpha.2     # back-ported 2026-09-09 from fork (Maka No. 1)
-dsh-tool-fs-internal-urls  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-tool-fs-search-internal-urls  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-memory  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-tool-logseq  0.2.3-alpha.2     # name verified: dsh-logseq/packages/logseq/tool-logseq
-dsh-tool-openwiki  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-tool-pi-durable  0.2.3-alpha.2   # PUBLISHED 2026-10-25 (earendil 1.4.0 update, release-public.sh, engine+tool)
-dsh-tool-debug  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-tool-edit  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-session-intelligence  0.2.3-alpha.2     # PUBLISHED 2026-09-30; depends on dsh-zstd-frame — publish order held
-dsh-graph-executor  0.2.3-alpha.2     # back-ported 2026-09-09 from fork (Maka No. 1)
-dsh-tool-graph  0.2.3-alpha.2     # back-ported 2026-09-09 from fork (Maka No. 1)
-dsh-memory-extraction  0.2.3-alpha.2     # back-ported 2026-09-09 from fork (Maka No. 2)
-dsh-tool-memory  0.2.3-alpha.2     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
-dsh-graph-host  0.2.3-alpha.2     # back-ported 2026-09-09 from fork (Maka No. 1)
+dsh-av  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-browser  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-code-runtime-kernels  0.3.0-rc.1   # PUBLISHED 2026-09-30; was 0.2.0-rc.2.1 — deployed in ~/.dsh/profiles/web via npm layer (Route B)
+dsh-fs-archive  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-git  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-graph-control  0.3.0-rc.1     # back-ported 2026-09-09 from fork (Maka No. 1)
+dsh-graph-projection  0.3.0-rc.1     # back-ported 2026-09-09 from fork (Maka No. 1)
+dsh-internal-urls  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-llm-slots  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-logseq-graph  0.3.0-rc.1     # name verified: dsh-logseq/packages/logseq/logseq-graph
+dsh-logseq-memory-sync  0.3.0-rc.1     # new family dsh-logseq-memory-sync/packages/logseq-memory/memory-sync; two-way memory↔logseq projection (first publish pending)
+dsh-openwiki  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-orchestration-policy  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-orchestration-ledger  0.3.0-rc.1   # new family orchestration-ledger (ad-hoc subagent wave ledger)
+dsh-genui  0.16.0   # independent version line; peer/devDeps include ^0.3.0-rc.1 (native Effect UI)
+dsh-pi-durable  0.3.0-rc.1   # PUBLISHED 2026-10-25 (earendil 1.4.0 update, release-public.sh, engine+tool)
+dsh-session-url  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-tool-ast  0.3.0-rc.1   # PUBLISHED 2026-10-03 (issue #1 ast_edit hardening: path required + unknown-arg rejection + targets echo)
+dsh-tool-codebase-memory  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-dap  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-hashline  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-tool-library-search  0.3.0-rc.1     # new package name — first publish landed as `latest` (npmjs can lag a new-name packument for minutes)
+dsh-tool-subagent-report  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-tool-tsfork  0.3.0-rc.1     # PUBLISHED 2026-10-12 (npm-parity wave, first publish; tsfork_status/tsfork_check devices)
+dsh-vcs  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-web-search-public  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-zstd-frame  0.3.0-rc.1     # PUBLISHED 2026-09-30
+dsh-tool-av  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-tool-browser  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-tool-git  0.3.0-rc.1     # nested member dsh-git/packages/git/tool-git (test parity package, deps: dsh-git workspace:*)
+dsh-graph-stream  0.3.0-rc.1     # back-ported 2026-09-09 from fork (Maka No. 1)
+dsh-graph-wakes  0.3.0-rc.1     # back-ported 2026-09-09 from fork (Maka No. 1)
+dsh-tool-fs-internal-urls  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-tool-fs-search-internal-urls  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-memory  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-tool-logseq  0.3.0-rc.1     # name verified: dsh-logseq/packages/logseq/tool-logseq
+dsh-tool-openwiki  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-tool-pi-durable  0.3.0-rc.1   # PUBLISHED 2026-10-25 (earendil 1.4.0 update, release-public.sh, engine+tool)
+dsh-tool-debug  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-tool-edit  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-session-intelligence  0.3.0-rc.1     # PUBLISHED 2026-09-30; depends on dsh-zstd-frame — publish order held
+dsh-graph-executor  0.3.0-rc.1     # back-ported 2026-09-09 from fork (Maka No. 1)
+dsh-tool-graph  0.3.0-rc.1     # back-ported 2026-09-09 from fork (Maka No. 1)
+dsh-memory-extraction  0.3.0-rc.1     # back-ported 2026-09-09 from fork (Maka No. 2)
+dsh-tool-memory  0.3.0-rc.1     # PUBLISHED 2026-10-03 (32-pkg wave, release-public.sh)
+dsh-graph-host  0.3.0-rc.1     # back-ported 2026-09-09 from fork (Maka No. 1)
 
 ## RETIRED (removed from the workspace, 2026-09)
 

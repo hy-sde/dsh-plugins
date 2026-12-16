@@ -91,13 +91,13 @@ export const inject = ['tools', 'systemPrompt']
 export function apply(ctx: Context, config: LibrarySearchToolConfig = {}): void {
   applyLibrarySearchTool(ctx, config)
   // Visibility-aware section: the guidance text is a function of the
-  // assembling scope/tool set, so scopes without the tool carry no stale
-  // advice (harness pattern: packages/web/tool-web/src/search.ts).
+  // assembling scope, so scopes without the tool carry no stale advice
+  // (harness pattern: packages/web/tool-web/src/search.ts).
   ctx.systemPrompt.section({
     name: LIBRARY_SEARCH_SECTION_NAME,
     order: LIBRARY_SEARCH_SECTION_ORDER,
-    text: ({ scope, toolSet }) =>
-      config.prompt === false || ctx.tools.get('library_search', scope, toolSet) === undefined
+    text: ({ scope }) =>
+      config.prompt === false || ctx.tools.get('library_search', scope) === undefined
         ? ''
         : LIBRARY_SEARCH_PROMPT_TEXT,
   })

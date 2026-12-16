@@ -1,38 +1,17 @@
 /**
- * Read-preference routing for the git tools (see LICENSE): every commit /
- * review READ surface resolves through the native `pi-vcs` CLI (`ctx.vcs`)
- * when its probe is clean, with the TS/git-CLI `ctx.git` service as the
- * fallback. Mutation inputs — `stageHunks` raw diffs, `commit` trees —
- * always stay on `ctx.git`; this facade deliberately has no add/commit/apply.
+ * The read surface the commit / review tools consult: every read (repository
+ * check, changed files, status counts, numstat, diff text, branch) resolves
+ * through the host `ctx.git` service, and mutation inputs — `stageHunks` raw
+ * diffs, `commit` trees — stay on the same service. The facade deliberately
+ * has no add/commit/apply.
  *
- * The facade is created once per tool execution (a single probe), so the
- * read surfaces share one backend decision for that call.
+ * The facade is created once per tool execution, so a call's read surfaces
+ * share one binding to the working directory and abort signal.
  * @module @hy-sde-org/dsh-tool-git/reads
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { GitService, GitStatusSummary, NumstatEntry } from '@hy-sde-org/dsh-git'
-import { parseNumstat } from '@hy-sde-org/dsh-git'
-
-/**
- * Minimal structural shape of a host `ctx.vcs` service as this facade
- * consumes it. `@deepseek-ai/dsh-vcs` is NOT published to npm (it exists only
- * inside the DeepSeek Harness fork), so the standalone declares the narrow
- * surface it needs instead of importing the package; any host that registers
- * a compatible `vcs` service (probe + repo-info + diff verbs) satisfies this
- * type, and the facade degrades to `ctx.git` when the service is absent.
- */
-export interface VcsService {
-  /** Whether the native CLI is reachable and answers a version probe. */
-  probe(): Promise<{ available: boolean; version?: string; reason?: string }>
-  /** Repository discovery; `null` when `dir` is outside any checkout. */
-  repoInfo(dir: string): Promise<{ root: string; gitDir: string; branch?: string | null } | null>
-  changedFiles(dir: string, options?: ReadRange, signal?: AbortSignal): Promise<string[]>
-  status(dir: string, signal?: AbortSignal): Promise<GitStatusSummary>
-  numstat(dir: string, options?: ReadRange, signal?: AbortSignal): Promise<string>
-  branch(dir: string): Promise<string | undefined>
-  diff(dir: string, options?: ReadRange, signal?: AbortSignal): Promise<string>
-}
 
 /** Range selectors shared by the read surfaces (mirrors `git` diff options). */
 export interface ReadRange {
@@ -46,8 +25,6 @@ export interface ReadRange {
 
 /** The read-only git surface the commit/review tools consume. */
 export interface ReadSurface {
-  /** Which backend served this facade (for diagnostics/tests). */
-  readonly backend: 'vcs' | 'git'
   /** Whether `cwd` is inside a git working tree. */
   isRepo(): Promise<boolean>
   /** Changed file names (destination path for renames). */
@@ -62,43 +39,8 @@ export interface ReadSurface {
   diffText(options?: ReadRange): Promise<string>
 }
 
-/** Backend over `ctx.vcs` (native `pi-vcs` CLI; probe already clean). */
-class VcsReads implements ReadSurface {
-  readonly backend = 'vcs' as const
-  constructor(
-    private readonly vcs: VcsService,
-    private readonly cwd: string,
-    private readonly signal: AbortSignal | undefined,
-  ) {}
-
-  async isRepo(): Promise<boolean> {
-    return (await this.vcs.repoInfo(this.cwd)) !== null
-  }
-
-  async changedFiles(options: ReadRange = {}): Promise<string[]> {
-    return this.vcs.changedFiles(this.cwd, options, this.signal)
-  }
-
-  async status(): Promise<GitStatusSummary> {
-    return this.vcs.status(this.cwd, this.signal)
-  }
-
-  async numstat(options: ReadRange = {}): Promise<NumstatEntry[]> {
-    return parseNumstat(await this.vcs.numstat(this.cwd, options, this.signal))
-  }
-
-  async branch(): Promise<string | undefined> {
-    return this.vcs.branch(this.cwd)
-  }
-
-  async diffText(options: ReadRange = {}): Promise<string> {
-    return this.vcs.diff(this.cwd, options, this.signal)
-  }
-}
-
 /** Backend over `ctx.git` (TS/git-CLI). */
 class GitBackendReads implements ReadSurface {
-  readonly backend = 'git' as const
   constructor(
     private readonly git: GitService,
     private readonly cwd: string,
@@ -138,24 +80,16 @@ class GitBackendReads implements ReadSurface {
 }
 
 /**
- * Open a read facade for one tool execution: prefer `ctx.vcs` when the host
- * bundle registered it and its probe reports a clean `pi-vcs` binary, else
- * fall back to `ctx.git`. Never throws on the probe.
- * @param ctx - the agent-plane plugin context (injects `git`; `vcs` optional).
+ * Open the read facade for one tool execution.
+ * @param ctx - the agent-plane plugin context (injects `git`).
  * @param cwd - working directory inside the repository under review.
- * @param signal - optional abort, forwarded to the active backend.
- * @returns a read facade bound to the chosen backend (`vcs` when its probe
- * is clean, else `git`).
+ * @param signal - optional abort, forwarded to every read.
+ * @returns a read facade bound to `ctx.git`, `cwd` and the abort signal.
  */
-export async function openReads(
+export function openReads(
   ctx: Context,
   cwd: string,
   signal: AbortSignal | undefined,
-): Promise<ReadSurface> {
-  const vcs = ctx.get('vcs')
-  if (vcs !== undefined) {
-    const probe = await vcs.probe()
-    if (probe.available) return new VcsReads(vcs, cwd, signal)
-  }
+): ReadSurface {
   return new GitBackendReads(ctx.git, cwd, signal)
 }

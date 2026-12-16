@@ -4,32 +4,31 @@
 > npm: [`@hy-sde-org/dsh-tool-tsfork`](https://www.npmjs.com/package/@hy-sde-org/dsh-tool-tsfork)
 <!-- MIRROR-NOTE:END -->
 
-# dsh-tool-tsfork — Go-native TypeScript compiler devices for DeepSeek Harness
+# dsh-tool-tsfork — Go-native TypeScript compiler tools for DeepSeek Harness
 
-A standalone package, installable as **one plugin** (two device tools) for the
-DeepSeek Harness: model-facing devices over a **parked Go-native TypeScript
+A standalone package, installable as **one plugin** (two model-facing tools) for the
+DeepSeek Harness: tools over a **parked Go-native TypeScript
 compiler** — the [can1357/TypeScript](https://github.com/can1357/TypeScript)
 perf fork (`perf/checker-speedups-v3`, TS `7.1.0-dev`). `tsfork_status`
 reports the binary, version banner and build stamp; `tsfork_check` runs
 one-shot `-b` project-graph checks with parsed diagnostics, wall time, and a
 GOMAXPROCS cap. The compiler binary is built once and parked on the host; the
-plugin only speaks the harness device seam — zero upstream harness changes.
+plugin registers ordinary `ctx.tools` definitions — zero upstream harness changes.
 
 | Identity | Value |
 | --- | --- |
 | Package | `@hy-sde-org/dsh-tool-tsfork` |
 | Plugin id | `hy-sde-tsfork` |
-| Devices | `tsfork_status` · `tsfork_check` (device-catalog tools via `dyn`) |
+| Tools | `tsfork_status` · `tsfork_check` (model-facing tools registered via `ctx.tools`) |
 
 > **Based on [can1357/TypeScript](https://github.com/can1357/TypeScript)**
 > (`perf/checker-speedups-v3`, a Go rewrite of
 > [microsoft/TypeScript](https://github.com/microsoft/TypeScript), Apache-2.0
 > lineage): no compiler code is ported or modified — this package is original
 > plugin code that spawns the binary once per call over a stable CLI contract
-> (`tsc -b`, JSON-free default output). Adapted, not ported: the harness
-> device seam (`device: true` tools via `ctx.tools` + `ctx.systemPrompt`)
-> exists so a deployment can expose a fast compiler without touching the
-> repo's pinned toolchain. See
+> (`tsc -b`, JSON-free default output). Adapted, not ported: the harness tool
+> seam (`ctx.tools` + `ctx.systemPrompt`) exists so a deployment can expose a
+> fast compiler without touching the repo's pinned toolchain. See
 > [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Why
@@ -51,11 +50,9 @@ pinned toolchain stays exactly as pinned.
 ## Prerequisites
 
 - Node.js **22.19 or newer** (the package's `engines` floor) with pnpm on `PATH`;
-- a DeepSeek Harness installation with the device catalog (the package's peer
-  baseline is `@deepseek-ai/cordis ~4.0.5-alpha.1`,
-  `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-system-prompt`
-  `^0.2.1-alpha.2`; registries without the device concept simply present the
-  tools eagerly);
+- a DeepSeek Harness installation (the package's peer baseline is
+  `@deepseek-ai/cordis ~4.2.0`, `@deepseek-ai/dsh-tools` /
+  `@deepseek-ai/dsh-system-prompt` `^0.3.0-rc.1`);
 - a tsfork compiler binary parked on the host (default `~/.dsh/tsfork/tsc`)
   with a `VERSION` stamp beside it — build it once from a checkout of the
   fork:
@@ -105,7 +102,7 @@ dsh web --dump-config
 ### Run
 
 Start the harness (`dsh web`) and ask the agent to check or probe a graph.
-The model-facing calls (device catalog — `dyn search tsfork`):
+The model-facing calls:
 
 - `tsfork_status` (no arguments) — resolved binary, `Version 7.1.0-dev`
   banner, build stamp from `<binaryDir>/VERSION`, 20s health probe.
@@ -204,12 +201,11 @@ check is a valid result (`ok: false`, `exitCode` 1/2, parsed diagnostics).
 ## Compatibility
 
 - Node.js ≥ 22.19.0.
-- DeepSeek Harness peer range: `@deepseek-ai/cordis ~4.0.5-alpha.1`,
-  `@deepseek-ai/dsh-tools ^0.2.1-alpha.2`,
-  `@deepseek-ai/dsh-system-prompt ^0.2.1-alpha.2`.
-- Seam contract: `device: true` tool registration (`tsfork_status`,
-  `tsfork_check`) + a `systemPrompt` section; registries without the device
-  concept present the same tools eagerly.
+- DeepSeek Harness peer range: `@deepseek-ai/cordis ~4.2.0`,
+  `@deepseek-ai/dsh-tools ^0.3.0-rc.1`,
+  `@deepseek-ai/dsh-system-prompt ^0.3.0-rc.1`.
+- Registration: ordinary `ctx.tools.register(...)` definitions for
+  `tsfork_status` and `tsfork_check` plus a `systemPrompt` section.
 
 ## Development
 

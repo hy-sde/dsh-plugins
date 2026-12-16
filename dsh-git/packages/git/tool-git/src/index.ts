@@ -57,7 +57,7 @@ export const inject = ['tools', 'systemPrompt', 'git']
 
 /**
  * Register the four git tools and the `git:tools` prompt section.
- * @param ctx - the agent-plane plugin context (injects `tools`, `systemPrompt`, `git`; `vcs` is resolved opportunistically).
+ * @param ctx - the agent-plane plugin context (injects `tools`, `systemPrompt`, `git`).
  * @param config - resolved plugin configuration.
  */
 export function apply(ctx: Context, config: Config = {}): void {

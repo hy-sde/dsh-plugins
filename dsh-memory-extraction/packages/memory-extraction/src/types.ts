@@ -15,6 +15,8 @@
  * @module @hy-sde-org/dsh-memory-extraction/types
  */
 
+import type { SessionOrigin } from '@deepseek-ai/dsh-session'
+
 /** v1 triggers only `compaction`; `remember`/`extract` are reserved (Maka names, not ported as tools). */
 export type MemoryExtractionTrigger = 'compaction'
 
@@ -38,7 +40,7 @@ export interface MemoryExtractionSourceSnapshot {
   readonly provider?: string
   readonly model?: string
   /** Gate facts: subagent children are policy-denied from the automatic path. */
-  readonly origin?: 'subagent'
+  readonly origin?: SessionOrigin
   readonly delegationDepth?: number
 }
 

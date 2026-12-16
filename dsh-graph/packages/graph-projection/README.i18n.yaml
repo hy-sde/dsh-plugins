@@ -2,5 +2,5 @@
 # side as of the last confirmed-consistent state. Both languages carry equal authority;
 # after editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/graph/graph-projection/README.md
-README.md: afb94d889ddc4c00e4999bea0f35f234d961d7fc
-README.zh.md: 146590cebf52f1209229362cf2db4d154afbe29e
+README.md: 9f2eed094c9941d26bde64140e93ab40b8553310
+README.zh.md: 83ab4257df2272da7a19d10fad36c9644712c026

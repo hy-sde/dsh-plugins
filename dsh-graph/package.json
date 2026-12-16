@@ -14,7 +14,7 @@
     "pack:all": "pnpm -r --filter './packages/*' pack"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0-alpha.1",
+    "@deepseek-ai/cordis": "~4.2.0",
     "@types/node": "^24.13.3",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"

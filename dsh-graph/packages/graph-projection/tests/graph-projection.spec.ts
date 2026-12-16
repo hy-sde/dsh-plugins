@@ -10,8 +10,15 @@
 
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SessionStore, { SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import {
+  checkpointRowsOf,
+  createLiveSession,
+  MemorySessionDataService,
+  restoreCheckpoint,
+} from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { SessionSeqCursor } from '@deepseek-ai/dsh-session/types'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type {
@@ -38,9 +45,10 @@ function cursor(value: number): SessionSeqCursor {
 async function harness(withGraphPlugin: boolean): Promise<{ ctx: Context; session: Session }> {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   if (withGraphPlugin) await ctx.plugin(GraphProjectionPlugin)
-  return { ctx, session: ctx.sessions.create(SessionId('graphed')) }
+  return { ctx, session: await createLiveSession(ctx, { id: SessionId('graphed') }) }
 }
 
 /** Build one snapshot and append its `graph/change` publish; returns event and snapshot. */
@@ -81,7 +89,7 @@ describe('graph projection unit', () => {
     expect('graph' in ctx.sessionProjections.snapshot(session).values).toBe(false)
     const mounted = await harness(true)
     expect(graphOf(mounted.ctx, mounted.session)).toBeNull()
-    expect(mounted.ctx.sessionProjections.checkpoint(mounted.session).graph)
+    expect(checkpointRowsOf(mounted.ctx, mounted.session).graph)
       .toEqual({ ver: 1, seq: -1, val: { snapshot: null, asOfSeq: -1, revision: 0 } })
   })
 
@@ -153,8 +161,9 @@ describe('graph projection unit', () => {
   it('removes the key when the mounting fiber unloads (HMR safety)', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
-    const session = ctx.sessions.create(SessionId('graphed-hmr'))
+    const session = await createLiveSession(ctx, { id: SessionId('graphed-hmr') })
     const fiber = await ctx.plugin(GraphProjectionPlugin)
     publish(session, 'g-main', 1)
     expect('graph' in ctx.sessionProjections.snapshot(session).values).toBe(true)
@@ -179,18 +188,19 @@ describe('graph projection unit', () => {
         },
       },
     }
-    expect(ctx.sessionProjections.viewCheckpoint(bad)).toEqual({})
-    expect(() => ctx.sessionProjections.restore(
-      bad,
-      [],
-      SessionLogOffset(1),
-      session.header,
-      session.inheritedEventCount,
-    )).toThrow()
+    const restored = restoreCheckpoint(ctx, bad, {
+      header: session.header,
+      events: structuredClone([...session.snapshotEvents()]),
+      inheritedEventCount: session.inheritedEventCount,
+      eventState: 'detached',
+    })
+    // The invalid row is discarded and the state refolds from the committed log.
+    expect(restored.snapshot.values.graph).toEqual(standing)
+    expect(restored.checkpoint.graph?.val).toMatchObject({ revision: 1 })
   })
 
   it('rejects persisted work entries over the instruction bound', async () => {
-    const { ctx } = await harness(true)
+    const { ctx, session } = await harness(true)
     const bad = {
       graph: {
         ver: 1,
@@ -230,7 +240,15 @@ describe('graph projection unit', () => {
         },
       },
     }
-    expect(ctx.sessionProjections.viewCheckpoint(tooLong)).toEqual({})
+    const restored = restoreCheckpoint(ctx, tooLong, {
+      header: session.header,
+      events: [],
+      inheritedEventCount: session.inheritedEventCount,
+      eventState: 'detached',
+    })
+    // The over-bound row is discarded, so the state stays at init.
+    expect(restored.snapshot.values.graph).toBeNull()
+    expect(restored.checkpoint.graph?.seq).toBe(-1)
   })
 
   it('builds the cell lazily with events already in the log when mounted late', async () => {

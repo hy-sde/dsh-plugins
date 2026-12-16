@@ -10,7 +10,8 @@ import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import llmSlotsPlugin, { resetGlobalModelSlotGate } from '@hy-sde-org/dsh-llm-slots'
 import policyPackage, {
   DEFAULT_POLICY_CONFIG,
@@ -147,6 +148,7 @@ describe('plugin mount', () => {
     try {
       await ctx.plugin(LlmRuntime)
       await ctx.plugin(SessionStore)
+      await ctx.plugin(MemorySessionDataService)
       await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt)
       await ctx.plugin(policyPackage, { enabled: true, maxFanOut: 2 })
@@ -169,6 +171,7 @@ describe('plugin mount', () => {
     try {
       await ctx.plugin(LlmRuntime)
       await ctx.plugin(SessionStore)
+      await ctx.plugin(MemorySessionDataService)
       await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt)
       let failure: unknown
@@ -435,6 +438,7 @@ describe('P4 mount with the real llm-slots admission gate', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(llmSlotsPlugin, { capacity: 10 })
@@ -488,6 +492,7 @@ describe('P4 mount with the real llm-slots admission gate', () => {
     try {
       await ctx.plugin(LlmRuntime)
       await ctx.plugin(SessionStore)
+      await ctx.plugin(MemorySessionDataService)
       await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt)
       await ctx.plugin(policyPackage, { enabled: true, maxFanOut: 'auto' })

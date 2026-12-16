@@ -17,12 +17,12 @@ import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
-import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { createAgentGraphController } from '../src/controller.ts'
 import { registerAgentGraphTools, type ToolCallIdentity } from '../src/tools.ts'
@@ -543,6 +543,7 @@ describe('plugin composition', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
@@ -550,12 +551,7 @@ describe('plugin composition', () => {
     ctx.provide('agentGraphController', fixture.controller)
     await ctx.plugin(toolGraphPackage, {})
     const sessionId = brandString<SessionId>(ROOT)
-    const session = Session.create(sessionId, [], {
-      version: SESSION_FORMAT_VERSION,
-      id: sessionId,
-      createdAt: Date.now(),
-      isSeeded: false,
-    })
+    const session = await createUnpublishedSession(ctx, { id: sessionId })
     const agent = { session } as never
     const result = await ctx.tools.execute({
       calls: [{ type: 'tool-call' as const, id: ToolCallId('call-composed'), name: 'view_agent_graph', arguments: JSON.stringify({ graphId: GRAPH }) }],
@@ -575,18 +571,14 @@ describe('plugin composition', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(toolGraphPackage, {})
     const sessionId = brandString<SessionId>(ROOT)
-    const session = Session.create(sessionId, [], {
-      version: SESSION_FORMAT_VERSION,
-      id: sessionId,
-      createdAt: Date.now(),
-      isSeeded: false,
-    })
+    const session = await createUnpublishedSession(ctx, { id: sessionId })
     const agent = { session } as never
     const result = await ctx.tools.execute({
       calls: [{ type: 'tool-call' as const, id: ToolCallId('call-no-host'), name: 'view_agent_graph', arguments: JSON.stringify({ graphId: GRAPH }) }],
@@ -603,6 +595,7 @@ describe('plugin composition', () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
@@ -610,12 +603,7 @@ describe('plugin composition', () => {
     ctx.provide('agentGraphController', fixture.controller)
     await ctx.plugin(toolGraphPackage, {})
     const sessionId = brandString<SessionId>('session-other')
-    const session = Session.create(sessionId, [], {
-      version: SESSION_FORMAT_VERSION,
-      id: sessionId,
-      createdAt: Date.now(),
-      isSeeded: false,
-    })
+    const session = await createUnpublishedSession(ctx, { id: sessionId })
     const agent = { session } as never
     const result = await ctx.tools.execute({
       calls: [{ type: 'tool-call' as const, id: ToolCallId('call-other'), name: 'view_agent_graph', arguments: JSON.stringify({ graphId: GRAPH }) }],

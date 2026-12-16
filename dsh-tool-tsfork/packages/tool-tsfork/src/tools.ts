@@ -7,12 +7,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import {
-  DefineToolOptions,
-  ParameterSchemaSpec,
-  ValueSchemaSpec,
-  defineTool,
-} from '@deepseek-ai/dsh-tools'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
   TSFORK_DEFAULT_BINARY,
   TSFORK_DEFAULT_TIMEOUT_MS,
@@ -25,17 +20,6 @@ import {
   runTsfork,
 } from './core.ts'
 import { buildTsforkPromptSection } from './prompt.ts'
-
-/**
- * `defineTool` passthrough that additionally accepts the fork's `device`
- * device-catalog marker (same compat shim as tool-codebase-memory). A consumer
- * registry without the device concept simply ignores it at runtime.
- */
-function defineTsforkTool<S extends ParameterSchemaSpec, O extends ValueSchemaSpec>(
-  options: DefineToolOptions<S, O> & { device?: boolean },
-) {
-  return defineTool<S, O>(options)
-}
 
 /** Tool-level configuration (all optional; deployment defaults ride the row). */
 export interface TsforkToolConfig {
@@ -77,9 +61,8 @@ export function applyTsforkTools(ctx: Context, config: TsforkToolConfig = {}): v
 
   ctx.systemPrompt.section(buildTsforkPromptSection())
 
-  ctx.tools.register(defineTsforkTool({
+  ctx.tools.register(defineTool({
     name: 'tsfork_status',
-    device: true,
     description:
       'Report the parked tsfork Go-native TypeScript compiler: resolved binary path, version banner, '
       + 'build stamp (source branch/commit/toolchain), and a 20s health probe. Zero parameters — call it '
@@ -104,9 +87,8 @@ export function applyTsforkTools(ctx: Context, config: TsforkToolConfig = {}): v
     },
   }))
 
-  ctx.tools.register(defineTsforkTool({
+  ctx.tools.register(defineTool({
     name: 'tsfork_check',
-    device: true,
     description:
       "Run the parked tsfork Go-native TypeScript compiler (`tsc -b <project>`) over a project graph and "
       + 'return exit code, wall time, and parsed diagnostics (errorCount/warningCount plus per-diagnostic '

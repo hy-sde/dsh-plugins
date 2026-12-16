@@ -257,7 +257,7 @@ export function applyReviewTool(ctx: Context, config: ReviewToolConfig = {}): vo
     isConcurrencySafe: () => false,
     async execute(args: ReviewArgs, exec) {
       const cwd = resolveCwd(exec, args.cwd)
-      const reads = await openReads(ctx, cwd, exec.signal)
+      const reads = openReads(ctx, cwd, exec.signal)
       if (!(await reads.isRepo())) {
         throw new Error(`review requires a git repository: ${cwd} is not inside a working tree`)
       }

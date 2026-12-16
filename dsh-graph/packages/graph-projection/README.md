@@ -25,7 +25,8 @@ Mount the plugin beside the session store and the projection registry when clien
 ### Composition
 
 ```yaml
-- name: '@deepseek-ai/dsh-session'
+- name: '@deepseek-ai/dsh-session-store'
+- name: '@deepseek-ai/dsh-session-data-persisted'
 - name: '@deepseek-ai/dsh-session-projection'
 - name: '@hy-sde-org/dsh-graph-projection'
 ```

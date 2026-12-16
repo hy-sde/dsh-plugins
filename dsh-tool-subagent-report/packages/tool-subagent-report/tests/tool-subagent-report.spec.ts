@@ -84,7 +84,7 @@ async function setup(options: { load?: boolean; config?: tool.Config } = {}) {
   await mountAgentLoopTestDependencies(ctx)
   const root = mkdtempSync(join(tmpdir(), 'dsh-tool-subagent-report-'))
   await ctx.plugin(JsonlSessionPersistence, { root })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   // The published dsh-subagent predates the fork report channel; mount the
   // local seam implementing the fork contract over the published stack.
   await ctx.plugin(SubagentSeam)
@@ -185,11 +185,11 @@ async function sectionNames(ctx: Context, agent: Agent): Promise<string[]> {
 describe('dsh-tool-subagent-report', () => {
   it('registers report only in continuable child scopes', async () => {
     const { ctx, parent } = await setup()
-    expect(ctx.tools.schemas().map(schema => schema.name)).not.toContain('report')
-    expect(ctx.tools.schemas(parent).map(schema => schema.name)).not.toContain('report')
+    expect(ctx.tools.getAll().map(schema => schema.name)).not.toContain('report')
+    expect(ctx.tools.getAll(parent).map(schema => schema.name)).not.toContain('report')
 
     const { child } = await startChild(ctx, parent)
-    const schemas = ctx.tools.schemas(child).filter(schema => schema.name === 'report')
+    const schemas = ctx.tools.getAll(child).filter(schema => schema.name === 'report')
     expect(schemas).toHaveLength(1)
     const properties = (schemas[0]?.parameters as { properties: Record<string, unknown> }).properties
     expect(Object.keys(properties)).toEqual([
@@ -206,7 +206,7 @@ describe('dsh-tool-subagent-report', () => {
   it('adds no implicit capability when the package is absent', async () => {
     const { ctx, parent } = await setup({ load: false })
     const { child } = await startChild(ctx, parent)
-    expect(ctx.tools.schemas(child).map(schema => schema.name)).not.toContain('report')
+    expect(ctx.tools.getAll(child).map(schema => schema.name)).not.toContain('report')
     expect((await callReport(ctx, child, 'missing')).isError).toBe(true)
   })
 
@@ -412,16 +412,16 @@ agentPreset: 'restricted',
   it('revokes resident installations and defers later grants to the next Activation', async () => {
     const { ctx, parent, fiber } = await setup()
     const { child } = await startChild(ctx, parent)
-    expect(ctx.tools.schemas(child).map(schema => schema.name)).toContain('report')
+    expect(ctx.tools.getAll(child).map(schema => schema.name)).toContain('report')
     expect(await sectionNames(ctx, child)).toContain('tool:report')
 
     await fiber?.dispose()
-    expect(ctx.tools.schemas(child).map(schema => schema.name)).not.toContain('report')
+    expect(ctx.tools.getAll(child).map(schema => schema.name)).not.toContain('report')
     expect(await sectionNames(ctx, child)).not.toContain('tool:report')
     expect((await callReport(ctx, child, 'revoked')).isError).toBe(true)
 
     const late = await ctx.plugin(tool, { reportDelivery: 'quiet' })
-    expect(ctx.tools.schemas(child).map(schema => schema.name)).not.toContain('report')
+    expect(ctx.tools.getAll(child).map(schema => schema.name)).not.toContain('report')
     expect(await sectionNames(ctx, child)).not.toContain('tool:report')
     await late.dispose()
   })
@@ -459,7 +459,8 @@ agentPreset: 'restricted',
     if (!(failure instanceof AggregateError)) throw new Error('expected aggregate installation failure')
     expect(failure.errors).toHaveLength(2)
     expect(String(failure.errors[0])).toContain('already registered in this scope')
-    expect(failure.errors[1]).toBe(rollbackFailure)
+    expect(failure.errors[1]).toBeInstanceOf(AggregateError)
+    expect((failure.errors[1] as AggregateError).errors).toEqual([rollbackFailure])
     expect(await sectionNames(ctx, child)).not.toContain('tool:report')
     disposeConflict()
   })
@@ -484,8 +485,12 @@ agentPreset: 'restricted',
 
     expect(failure).toBeInstanceOf(AggregateError)
     if (!(failure instanceof AggregateError)) throw new Error('expected aggregate revocation failure')
-    expect(failure.errors).toEqual([toolFailure, promptFailure])
-    expect(ctx.tools.schemas(child).map(schema => schema.name)).not.toContain('report')
+    expect(failure.errors).toHaveLength(2)
+    expect(failure.errors.map(error => error instanceof AggregateError ? error.errors : [])).toEqual([
+      [toolFailure],
+      [promptFailure],
+    ])
+    expect(ctx.tools.getAll(child).map(schema => schema.name)).not.toContain('report')
     expect(await sectionNames(ctx, child)).not.toContain('tool:report')
   })
 

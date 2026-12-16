@@ -11,10 +11,12 @@ import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import ledgerPackage, { OrchestrationLedgerError, OrchestrationLedgerService } from '../src/index.ts'
 import type { OrchestrationWave, WaveId } from '../src/types.ts'
@@ -29,6 +31,7 @@ async function mountCore(): Promise<Context> {
   cleanups.push(() => ctx.fiber.dispose())
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
@@ -90,7 +93,7 @@ function completedWave(id: string, outcome: 'completed' | 'aborted' | 'failed'):
 describe('OrchestrationLedgerService (mounted)', () => {
   it('begins, records, and completes a wave durably via session events', async () => {
     const ctx = await mount()
-    ctx.sessions.create(SessionId('wave-parent'))
+    await createLiveSession(ctx, { id: SessionId('wave-parent') })
     const service = ctx.get('orchestrationLedger') as OrchestrationLedgerService
     expect(service).toBeInstanceOf(OrchestrationLedgerService)
 
@@ -115,7 +118,7 @@ describe('OrchestrationLedgerService (mounted)', () => {
 
   it('rejects record/complete on unknown or closed waves', async () => {
     const ctx = await mount()
-    ctx.sessions.create(SessionId('wave-parent'))
+    await createLiveSession(ctx, { id: SessionId('wave-parent') })
     const service = ctx.get('orchestrationLedger') as OrchestrationLedgerService
     expect(() => service.recordEvent('wave-nope' as WaveId, { kind: 'note', summary: 'x' })).toThrow(
       OrchestrationLedgerError,
@@ -131,7 +134,7 @@ describe('OrchestrationLedgerService (mounted)', () => {
     // process wrote into the session log, then mount the plugin: its fresh
     // service must fold the existing events — the restart recovery path.
     const ctx = await mountCore()
-    const session = ctx.sessions.create(SessionId('wave-parent'))
+    const session = await createLiveSession(ctx, { id: SessionId('wave-parent') })
     session.append('orchestration/wave', { waveId: 'wave-old', wave: completedWave('wave-old', 'completed') })
     await ctx.plugin(ledgerPackage)
     const service = ctx.get('orchestrationLedger') as OrchestrationLedgerService
@@ -144,7 +147,7 @@ describe('OrchestrationLedgerService (mounted)', () => {
 
   it('auto-records subagent start/end edges into the open wave', async () => {
     const ctx = await mount()
-    ctx.sessions.create(SessionId('wave-parent'))
+    await createLiveSession(ctx, { id: SessionId('wave-parent') })
     const service = ctx.get('orchestrationLedger') as OrchestrationLedgerService
     const waveId = service.beginWave(SessionId('wave-parent'))
 
@@ -174,7 +177,7 @@ describe('OrchestrationLedgerService (mounted)', () => {
 
   it('marks the report edge failed when the run stops abnormally', async () => {
     const ctx = await mount()
-    ctx.sessions.create(SessionId('wave-parent'))
+    await createLiveSession(ctx, { id: SessionId('wave-parent') })
     const service = ctx.get('orchestrationLedger') as OrchestrationLedgerService
     service.beginWave(SessionId('wave-parent'))
     emitRunEdge(service, 'subagent/end', {
@@ -192,7 +195,7 @@ describe('OrchestrationLedgerService (mounted)', () => {
 
   it('ignores lifecycle edges when no wave is open', async () => {
     const ctx = await mount()
-    ctx.sessions.create(SessionId('wave-parent'))
+    await createLiveSession(ctx, { id: SessionId('wave-parent') })
     const service = ctx.get('orchestrationLedger') as OrchestrationLedgerService
     emitRunEdge(service, 'subagent/start', {
       runId: 'run-3',
@@ -208,7 +211,7 @@ describe('OrchestrationLedgerService (mounted)', () => {
 describe('ledger tool (mounted)', () => {
   it('begin/record/complete/list round-trip through the tool runtime', async () => {
     const ctx = await mount({ sessionId: 'wave-parent' })
-    ctx.sessions.create(SessionId('wave-parent'))
+    await createLiveSession(ctx, { id: SessionId('wave-parent') })
 
     const begin = await runLedgerTool(ctx, { action: 'begin', plan: 'tool wave' })
     expect(begin.isError).toBe(false)
@@ -239,7 +242,7 @@ describe('ledger tool (mounted)', () => {
 
   it('rejects malformed actions with a tool error', async () => {
     const ctx = await mount({ sessionId: 'wave-parent' })
-    ctx.sessions.create(SessionId('wave-parent'))
+    await createLiveSession(ctx, { id: SessionId('wave-parent') })
     const bad = await runLedgerTool(ctx, { action: 'record', waveId: 'wave-x' })
     expect(bad.isError).toBe(true)
   })

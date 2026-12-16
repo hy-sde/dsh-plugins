@@ -11,11 +11,6 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type {
-  DefineToolOptions,
-  ParameterSchemaSpec,
-  ValueSchemaSpec,
-} from '@deepseek-ai/dsh-tools'
 import { ECOSYSTEMS, type Ecosystem } from './candidates.ts'
 import {
   LIBRARY_SEARCH_USER_AGENT,
@@ -25,19 +20,6 @@ import {
 } from './library-search.ts'
 import { createLocalEmbedder, rerankSemantic, type Embedder } from './semantic.ts'
 import type { SourceContext } from './sources/http.ts'
-
-/**
- * `defineTool` passthrough that additionally accepts the fork's `device`
- * device-catalog marker. The published `@deepseek-ai/dsh-tools` types predate
- * that option (it landed in the harness's in-repo registry), so the marker
- * rides a widened but fully typed options shape; a consumer registry without
- * the device concept simply ignores it at runtime.
- */
-function defineLibrarySearchTool<S extends ParameterSchemaSpec, O extends ValueSchemaSpec>(
-  options: DefineToolOptions<S, O> & { device?: boolean },
-) {
-  return defineTool<S, O>(options)
-}
 
 /** Plugin-configurable tool settings (all optional; defaults apply). */
 export interface LibrarySearchToolConfig {
@@ -297,9 +279,8 @@ export function applyLibrarySearchTool(ctx: Context, config: LibrarySearchToolCo
   const owned = new AbortController()
   const inFlight = new Set<Promise<unknown>>()
 
-  ctx.tools.register(defineLibrarySearchTool({
+  ctx.tools.register(defineTool({
     name: 'library_search',
-    device: true,
     description:
       'Search npm, crates.io, Maven, Go, PyPI, RubyGems, and GitHub for existing packages/repositories matching a query — before writing a new library or reimplementing a wheel. Best for: "is there already a lib that does X?", "what is the canonical/<name> for Y?", "name that one npm package". Exact-name queries surface the package itself; natural-language queries surface well-known repos and packages ranked by stars/downloads and, when semantic rerank is enabled, by README similarity to the query. Optional `ecosystems` narrows to specific registries; `language` biases GitHub repo results (e.g. rust, typescript); `maxResults` caps the answer. The result reports per-source status: when a source failed, the answer may be incomplete — treat "no match" with suspicion and retry.',
     parameters: {

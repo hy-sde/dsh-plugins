@@ -36,13 +36,13 @@ graph、不进 worktree 池的 `subagent` 扇出——其计划、子代理事�
 pnpm add @hy-sde-org/dsh-orchestration-ledger
 ```
 
-对等依赖（均已发布，npm 自动解析）：`@deepseek-ai/cordis` `~4.2.0-alpha.1`、
-`@deepseek-ai/dsh-session` `^0.2.3-alpha.2`、
-`@deepseek-ai/dsh-session-projection` `^0.2.3-alpha.2`、
-`@deepseek-ai/dsh-subagent` `^0.2.3-alpha.2`、
-`@deepseek-ai/dsh-system-prompt` `^0.2.3-alpha.2`、
-`@deepseek-ai/dsh-tools` `^0.2.3-alpha.2`、`@deepseek-ai/schemastery`
-`~3.20.0-alpha.1`。
+对等依赖（均已发布，npm 自动解析）：`@deepseek-ai/cordis` `~4.2.0`、
+`@deepseek-ai/dsh-session` `^0.3.0-rc.1`、
+`@deepseek-ai/dsh-session-projection` `^0.3.0-rc.1`、
+`@deepseek-ai/dsh-subagent` `^0.3.0-rc.1`、
+`@deepseek-ai/dsh-system-prompt` `^0.3.0-rc.1`、
+`@deepseek-ai/dsh-tools` `^0.3.0-rc.1`、`@deepseek-ai/schemastery`
+`~3.20.0`。
 
 以一条普通宿主行挂载（见包内 `cordis.patch.yml`）：
 

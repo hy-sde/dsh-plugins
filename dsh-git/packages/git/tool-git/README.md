@@ -24,9 +24,9 @@ Model-facing agentic git tools over the host `ctx.git` service:
   administer a slot you do not own — pruning or destroying a sibling slot
   destroys another task's live work.
 
-Read surfaces (`commit` / `review`) resolve through a host `vcs` service when
-one is registered and probing clean, and otherwise degrade to `ctx.git` —
-the unpublished `@deepseek-ai/dsh-vcs` is never required.
+Every `commit` analysis and `review` read (repository check, changed files,
+status counts, numstat, diff text, branch) resolves through `ctx.git`.
+Mutation inputs use the same service, so the write path is unchanged.
 
 Plus the `git:tools` system-prompt section. Agent-plane: the package mounts
 as a preset row (`inject` = tools, systemPrompt, git) and resolves the host

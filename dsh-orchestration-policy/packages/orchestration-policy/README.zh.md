@@ -43,8 +43,8 @@ fail-closed 的任务隔离守卫、review-gate 姿态解析，以及渲染出�
 pnpm add @hy-sde-org/dsh-orchestration-policy
 ```
 
-Peer 依赖：`@deepseek-ai/cordis` `~4.2.0-alpha.1` 与
-`@deepseek-ai/dsh-system-prompt` `^0.2.3-alpha.2`（均已发布）。
+Peer 依赖：`@deepseek-ai/cordis` `~4.2.0` 与
+`@deepseek-ai/dsh-system-prompt` `^0.3.0-rc.1`（均已发布）。
 
 挂载在 `@deepseek-ai/dsh-tool-subagent` 与 `worktree` 工具
 （`@hy-sde-org/dsh-tool-git`）旁边，组成希望默认并行的部署：

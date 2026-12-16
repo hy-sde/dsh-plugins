@@ -165,7 +165,7 @@ export function applyCommitTool(ctx: Context, config: CommitToolConfig = {}): vo
     isConcurrencySafe: () => false,
     async execute(args: CommitAnalyzeArgs, exec) {
       const cwd = resolveCwd(exec, args.cwd)
-      const reads = await openReads(ctx, cwd, exec.signal)
+      const reads = openReads(ctx, cwd, exec.signal)
       if (!(await reads.isRepo())) {
         throw new Error(`commit requires a git repository: ${cwd} is not inside a working tree`)
       }

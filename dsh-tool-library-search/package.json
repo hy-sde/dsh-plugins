@@ -1,6 +1,6 @@
 {
   "name": "dsh-tool-library-search",
-  "version": "0.2.3-alpha.2",
+  "version": "0.3.0-rc.1",
   "private": true,
   "description": "Standalone public package: @hy-sde-org/dsh-tool-library-search (the 'has this already been built?' library/registry search tool plugin for DeepSeek Harness).",
   "type": "module",
@@ -16,7 +16,7 @@
     "release:publish": "bash ../scripts/release-public.sh --publish dsh-tool-library-search/packages/tool-library-search"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0-alpha.1",
+    "@deepseek-ai/cordis": "~4.2.0",
     "@types/node": "^24.13.3",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"
