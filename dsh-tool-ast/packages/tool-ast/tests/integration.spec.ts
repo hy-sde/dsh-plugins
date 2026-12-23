@@ -8,7 +8,7 @@
  * install.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -98,10 +98,74 @@ describe('ast tools over the real subprocess service + the packaged ast-grep', (
       expect(text(result)).toMatch(/captures: \$MSG =/)
     })
 
+    it('counts two distinct locations once when explicit roots overlap', async () => {
+      for (const path of ['src', 'src;src/greet.ts', 'src;./src', 'src/greet.ts;src/greet.ts']) {
+        const result = await call('ast_grep', { pat: 'console.log($MSG)', lang: 'ts', path }, agent())
+        expect(result.isError).toBe(false)
+        expect(text(result)).toContain('Found 2 matches')
+        expect(text(result)).toContain('Line 2:3')
+        expect(text(result)).toContain('Line 5:3')
+      }
+    })
+
+    it('deduplicates overlapping roots by capture values, not randomized engine key order', async () => {
+      const single = (a: string, reversed = false) => reversed ? { B: { text: 'beta' }, A: { text: a } } : { A: { text: a }, B: { text: 'beta' } }
+      const record = (s: ReturnType<typeof single>) => JSON.stringify({
+        text: 'pair(alpha,beta)', file: 'a.ts', range: { start: { line: 0, column: 0 }, byteOffset: { start: 0, end: 16 } },
+        metaVariables: { single: s },
+      })
+      // A deterministic engine stream: same capture set in opposite orders; finally a genuinely different value.
+      const stdout = [single('alpha', true), single('alpha'), single('other')].map(record).join('\n') + '\n'
+      const spawn = ctx.subprocess.spawn.bind(ctx.subprocess)
+      const stub = vi.spyOn(ctx.subprocess, 'spawn').mockImplementationOnce(spec => spawn({
+        ...spec, argv: [process.execPath, '-e', 'process.stdout.write(' + JSON.stringify(stdout) + ')'],
+      }))
+      try {
+        const r = await call('ast_grep', { pat: 'pair($A,$B)', path: 'a.ts;./a.ts' }, agent())
+        expect(r.isError).toBe(false)
+        expect(r.meta).toMatchObject({total: 2, matches: [
+          { captures: [{name: 'B', value: 'beta'}, {name: 'A', value: 'alpha'}] },
+          { captures: [{name: 'A', value: 'other'}, {name: 'B', value: 'beta'}] },
+        ]})
+      } finally { stub.mockRestore() }
+    })
+
+    it('reports the actual two multi-capture calls at overlapping physical/relative roots', async () => {
+      await writeFile(join(dir, 'a.ts'), 'pair(alpha,beta);\npair(one,two);\n')
+      const r = await call('ast_grep', { pat: 'pair($A,$B)', lang: 'ts', path: 'a.ts;./a.ts' }, agent())
+      expect(r.isError).toBe(false)
+      expect(r.meta).toMatchObject({total: 2})
+    })
+
     it('returns zero matches (not an error) for a valid pattern that matches nothing', async () => {
       const result = await call('ast_grep', { pat: 'fn main()', path: 'src', include: '*.ts' }, agent())
       expect(result.isError).toBe(false)
       expect(text(result)).toMatch(/Found 0 matches/)
+    })
+
+    it('rejects a partial search even when another requested root matched', async () => {
+      const result = await call('ast_grep', { pat: 'console.log($MSG)', path: 'src/greet.ts;missing.ts' }, agent())
+      expect(result.error).toMatchObject({ info: { code: 'AST_FIND_ERROR' } })
+    })
+
+    it('does not write edits when one requested input was not scanned', async () => {
+      const target = join(dir, 'src', 'greet.ts')
+      const before = await readFile(target, 'utf8')
+      const result = await call('ast_edit', {
+        pat: 'console.log($MSG)', rewrite: 'log.debug($MSG)', path: 'src/greet.ts;missing.ts', apply: true,
+      }, agent())
+      expect(result.error).toMatchObject({ info: { code: 'AST_FIND_ERROR' } })
+      expect(await readFile(target, 'utf8')).toBe(before)
+    })
+
+    it('rejects a missing-only root instead of treating it as a clean zero', async () => {
+      const result = await call('ast_grep', { pat: 'fn($X)', path: 'missing.ts' }, agent())
+      expect(result.error).toMatchObject({ info: { code: 'AST_FIND_ERROR' } })
+    })
+
+    it('retains usage classification for multi-node malformed patterns', async () => {
+      const result = await call('ast_grep', { pat: 'let a = 0; let b = 1', lang: 'TypeScript', path: 'src' }, agent())
+      expect(result.error).toMatchObject({ info: { code: 'AST_USAGE_ERROR' } })
     })
 
     it('reports a usage error for an unsupported language', async () => {

@@ -17,8 +17,7 @@ import {
   AST_TIMEOUT_MS,
 } from './core.ts'
 import { applyAstGrepTool, AST_GREP_MAX_MATCHES, AST_GREP_MAX_NODE_BYTES } from './search.ts'
-import { applyAstEditTool, AST_EDIT_MAX_FILES, AST_EDIT_MAX_HUNK_BYTES } from './edit.ts'
-import { MutationPolicy } from './edit.ts'
+import { applyAstEditTool, AST_EDIT_MAX_FILES, AST_EDIT_MAX_HUNK_BYTES, MutationPolicy } from './edit.ts'
 
 export {
   AST_GRACE_MS,
@@ -63,49 +62,22 @@ export const name = 'tool-ast'
 /** Services required by this plugin. */
 export const inject = ['tools', 'subprocess', 'systemPrompt', 'fs']
 
-/** Plugin configuration: result caps and the timeout budget shared by both tools. */
-export interface Config {
-  /** Largest number of matches one `ast_grep` call retains inline (default 100). */
-  astGrepMaxMatches?: number
-  /** Largest previewed bytes of one matched node (default 2000). */
-  astGrepMaxNodeBytes?: number
-  /** Largest previewed bytes of one `ast_edit` hunk side (default 4000). */
-  astEditMaxHunkBytes?: number
-  /** Largest number of files one `ast_edit` run reports/writes (default 200). */
-  astEditMaxFiles?: number
-  /** Largest serialized `presentationMeta` for one result (default 65536). */
-  searchMetaMaxBytes?: number
-  /** Largest raw engine stdout a run will parse (default 8 MiB). */
-  rawOutputMaxBytes?: number
-  /** Terminate-escalation grace (ms), bounded by `MAX_TIMER_DELAY_MS` (default 3000). */
-  graceMs?: number
-  /** Max retained stderr tail bytes (default 64 KiB). */
-  stderrMaxBytes?: number
-  /** Cooperative tool-call timeout budget (ms) on both tools (default 30000). */
-  timeoutMs?: number
+/** Config, defaults and validation all use this one ordered manifest. */
+const defaults = {
+  astGrepMaxMatches: AST_GREP_MAX_MATCHES,
+  astGrepMaxNodeBytes: AST_GREP_MAX_NODE_BYTES,
+  astEditMaxHunkBytes: AST_EDIT_MAX_HUNK_BYTES,
+  astEditMaxFiles: AST_EDIT_MAX_FILES,
+  searchMetaMaxBytes: 65_536,
+  rawOutputMaxBytes: AST_RAW_OUTPUT_MAX_BYTES,
+  graceMs: AST_GRACE_MS,
+  stderrMaxBytes: AST_STDERR_MAX_BYTES,
+  timeoutMs: AST_TIMEOUT_MS,
 }
-
-export const Config: z<Config> = z.object({
-  astGrepMaxMatches: z.number().default(AST_GREP_MAX_MATCHES),
-  astGrepMaxNodeBytes: z.number().default(AST_GREP_MAX_NODE_BYTES),
-  astEditMaxHunkBytes: z.number().default(AST_EDIT_MAX_HUNK_BYTES),
-  astEditMaxFiles: z.number().default(AST_EDIT_MAX_FILES),
-  searchMetaMaxBytes: z.number().default(65_536),
-  rawOutputMaxBytes: z.number().default(AST_RAW_OUTPUT_MAX_BYTES),
-  graceMs: z.number().default(AST_GRACE_MS),
-  stderrMaxBytes: z.number().default(AST_STDERR_MAX_BYTES),
-  timeoutMs: z.number().default(AST_TIMEOUT_MS),
-})
-
-/** Complete config after schemastery applied every default. */
-type ResolvedConfig = Required<Config>
-
-/** Every cap counts items/bytes/milliseconds — a positive integer, or retention and timeout arithmetic misbehaves silently. */
-function assertPositiveInteger(name: string, value: number): void {
-  if (!Number.isInteger(value) || value < 1) {
-    throw new Error(`tool-ast: ${name} must be a positive integer`)
-  }
-}
+export interface Config extends Partial<typeof defaults> {}
+export const Config: z<Config> = z.object(Object.fromEntries(
+  Object.entries(defaults).map(([name, value]) => [name, z.number().default(value)]),
+))
 
 /**
  * Register the `ast_grep`/`ast_edit` tool suite over the packaged ast-grep engine. The binary is
@@ -116,20 +88,14 @@ function assertPositiveInteger(name: string, value: number): void {
  */
 // oxlint-disable-next-line typescript/require-await -- async keeps a load-time config rejection a rejection, not a synchronous throw
 export async function apply(ctx: Context, config: Config): Promise<void> {
-  const resolved = config as ResolvedConfig
-  assertPositiveInteger('astGrepMaxMatches', resolved.astGrepMaxMatches)
-  assertPositiveInteger('astGrepMaxNodeBytes', resolved.astGrepMaxNodeBytes)
-  assertPositiveInteger('astEditMaxHunkBytes', resolved.astEditMaxHunkBytes)
-  assertPositiveInteger('astEditMaxFiles', resolved.astEditMaxFiles)
-  assertPositiveInteger('searchMetaMaxBytes', resolved.searchMetaMaxBytes)
-  assertPositiveInteger('rawOutputMaxBytes', resolved.rawOutputMaxBytes)
-  assertPositiveInteger('graceMs', resolved.graceMs)
-  if (resolved.graceMs > MAX_TIMER_DELAY_MS) {
-    throw new Error(`tool-ast: graceMs must be no greater than ${MAX_TIMER_DELAY_MS}`)
+  const resolved = config as typeof defaults
+  for (const key of Object.keys(defaults) as (keyof typeof defaults)[]) {
+    const value = resolved[key]
+    if (!Number.isInteger(value) || value < 1) throw new Error(`tool-ast: ${key} must be a positive integer`)
+    if (key === 'graceMs' && value > MAX_TIMER_DELAY_MS) {
+      throw new Error(`tool-ast: graceMs must be no greater than ${MAX_TIMER_DELAY_MS}`)
+    }
   }
-  assertPositiveInteger('stderrMaxBytes', resolved.stderrMaxBytes)
-  assertPositiveInteger('timeoutMs', resolved.timeoutMs)
-
   const engine = {
     rawOutputMaxBytes: resolved.rawOutputMaxBytes,
     graceMs: resolved.graceMs,

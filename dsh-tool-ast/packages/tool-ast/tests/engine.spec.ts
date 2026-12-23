@@ -9,7 +9,7 @@ import {
   AST_STRICTNESSES,
   buildAstGrepArgv,
   byteOffsetToIndex,
-  parseAstMatches,
+  parseAstMatches, parseToolMatches,
 } from '../src/core.ts'
 
 describe('buildAstGrepArgv', () => {
@@ -30,13 +30,13 @@ describe('buildAstGrepArgv', () => {
     })).toEqual([
       'run', '--color', 'never', '--json=stream', '--pattern', 'x($A)',
       '--rewrite', 'y($A)', '--lang', 'Rust', '--strictness', 'ast', '--globs', '*.rs',
-      'src', 'lib',
+      '--', 'src', 'lib',
     ])
   })
 
   it('omits empty roots and optional flags', () => {
     expect(buildAstGrepArgv({ pat: 'p', path: ' ; a ;;; ' })).toEqual([
-      'run', '--color', 'never', '--json=stream', '--pattern', 'p', 'a',
+      'run', '--color', 'never', '--json=stream', '--pattern', 'p', '--', 'a',
     ])
   })
 })
@@ -64,6 +64,15 @@ describe('parseAstMatches', () => {
     expect(record.byteEnd).toBe(10)
     expect(record.language).toBe('TypeScript')
     expect([...record.captures?.entries() ?? []]).toEqual([['MSG', '1']])
+  })
+
+  it('capping capture projection does not stop record validation or alter legacy complete parsing', () => {
+    const line = JSON.stringify({ text: 'pair(1,2)', file: 'file', range: { start: { line: 0, column: 0 } }, metaVariables: {single: {A: {text: '1'}, B: {text: '2'}}} })
+    const rows = line + '\n' + line
+    expect(parseAstMatches(rows).map(r => r.captures?.size)).toEqual([2, 2])
+    expect([line, line].map(parseAstMatches).map(a => a[0]?.captures?.size)).toEqual([2, 2])
+    expect(parseToolMatches(rows, 1).map(r => r.captures?.size)).toEqual([2, undefined])
+    expect(() => parseToolMatches(rows + '\n{}', 0)).toThrow('malformed JSON line')
   })
 
   it('parses a rewrite record with replacement offsets', () => {
