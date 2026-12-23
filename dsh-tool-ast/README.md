@@ -29,8 +29,8 @@ changes** and no system `ast-grep` install.
   `$_`, `$$$NAME`) so a search can be turned directly into a rewrite.
 - **`ast_edit`** — structural rewrite. Replace every node matching a pattern
   with a template that references the captured metavariables
-  (`console.log($MSG)` → `log.debug($MSG)`). **It always PREVIEWS first**
-  (`apply` defaults to `false`); pass `apply: true` to write the files.
+  (`console.log($MSG)` → `log.debug($MSG)`). **It previews by default**
+  (`apply` defaults to `false`); `apply: true` rescans and writes directly, without a mandatory earlier preview.
   Rewrites are 1:1 structural substitutions — never text search-and-replace.
 
 Both share one engine, one error vocabulary (`AST_*`), one set of caps, and
@@ -62,7 +62,7 @@ every console.log call, `fn($X)` every one-argument call to `fn` — so a codemo
 be missed because of formatting or string coincidence. Because patterns bind
 metavariables (`$NAME`, `$_`, `$$$NAME`), the match that found the problem turns
 directly into the fix: `ast_edit` rewrites every matched node with a template
-referencing the captures, always previews first (`apply` defaults to `false`), and
+referencing the captures, previews by default (`apply: true` writes immediately), and
 writes only on `apply: true` — a 1:1 structural substitution, never a text
 search-and-replace.
 
@@ -181,10 +181,11 @@ so they compose freely on stock and hy-sde harnesses alike.
   globs, paths) is its own argv element — a hostile pattern stays inert.
 - **Strict parse.** `--json=stream` output is parsed line-by-line; a
   malformed line fails the run (`AST_FAILED`) rather than being dropped.
-- **Exit semantics.** exit 0 = matches; exit 1 + clean stderr = zero matches;
-  exit 1 + stderr = `AST_FIND_ERROR` (bad path); exit 2 = `AST_USAGE_ERROR`;
+- **Exit semantics.** exit 0 with a missing-target diagnostic is a scope error, not complete success.
+  Exit 1 with no engine diagnostic = zero matches (the known Unix shim notice is not an engine error);
+  bad paths return `AST_FIND_ERROR`; invalid CLI arguments return `AST_USAGE_ERROR`;
   else `AST_FAILED`. Cooperative timeout / cancellation → `AST_ABORTED`.
-- **Apply is preview-first and version-guarded.** `ast_edit` defaults to
+- **Preview is the default, not an approval gate.** `ast_edit` defaults to
   preview; `apply: true` writes only through the fs edit-intent waterfall
   with the observation/version guard, never a raw engine write.
 - **Caps.** All result caps are configurable (see `Config`). The defaults:

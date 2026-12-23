@@ -9,6 +9,8 @@
  */
 
 import { isAbsolute, join } from 'node:path'
+import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { utf8Prefix } from './utf8-preview.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { FsInfo, FsTarget } from '@deepseek-ai/dsh-fs'
 import { FsError } from '@deepseek-ai/dsh-fs'
@@ -19,15 +21,14 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, DiffResultView, ToolRunContext, ToolResult } from '@deepseek-ai/dsh-tools'
 import {
   AstError,
-  AST_STRICTNESSES,
-  byteOffsetToIndex,
   buildAstGrepArgv,
-  parseAstMatches,
+  parseToolMatches,
   runAstGrep,
   splitRoots,
   toWorkspaceTarget,
 } from './core.ts'
-import type { AstStrictness } from './core.ts'
+import { pattern, scope, filters, object, list, field, nullableText } from './contract.ts'
+import type { EditArgs as AstEditToolArgs } from './contract.ts'
 
 /** Default cap on per-file rewrite hunks retained inline by one `ast_edit` call. */
 export const AST_EDIT_MAX_FILES = 200
@@ -44,65 +45,16 @@ export interface AstEditToolCaps {
   timeoutMs: number
 }
 
-/** Validated `ast_edit` arguments after defaulting. `path` is mandatory — the tool errors rather
- * than falling back to the session workspace (see `parseAstEditArgs`). */
-export interface AstEditInput {
+/** An edit always has an explicit path. The parser never defaults it to the workspace. */
+export interface AstEditInput extends ReturnType<typeof scope> {
   pat: string
   rewrite: string
   path: string
-  include: string | undefined
-  lang: string | undefined
-  strictness: AstStrictness | undefined
   apply: boolean
 }
-
-/** The schema-typed raw arguments. */
-interface AstEditToolArgs {
-  pat: string
-  rewrite: string
-  path?: string
-  include?: string
-  lang?: string
-  strictness?: AstStrictness
-  apply?: boolean
-}
-
-/** The argument names `ast_edit` accepts; anything else is a rejected typo (e.g. the old
- * array-shaped `paths` another plugin used). */
-const AST_EDIT_ARG_KEYS: ReadonlySet<string> = new Set([
-  'pat', 'rewrite', 'path', 'include', 'lang', 'strictness', 'apply',
-])
-
-/**
- * Validate value constraints the schema DSL can't express: reject unknown argument keys (the
- * parameter root is an open object by design, so a misspelled key would otherwise arrive here
- * untouched and silently degrade the rewrite scope), require a non-blank `pat` and an explicit
- * non-blank `path` (no whole-session-workspace fallback), and when given non-blank
- * `include`/`lang` and a known strictness. `rewrite` may be empty (a deletion).
- * @param args - the schema-validated raw tool arguments (possibly carrying unknown keys).
- * @returns the validated input with `apply` defaulted to false.
- */
 export function parseAstEditArgs(args: AstEditToolArgs): AstEditInput {
-  for (const key of Object.keys(args)) {
-    if (!AST_EDIT_ARG_KEYS.has(key)) {
-      throw new Error(`unknown argument "${key}" — ast_edit accepts: ${[...AST_EDIT_ARG_KEYS].join(', ')}`)
-    }
-  }
-  if (args.pat.trim().length === 0) throw new Error('pat must be a non-empty string')
-  if (args.path === undefined) {
-    throw new Error('path is required: pass the file or directory to rewrite (ast_edit does not fall back to the session workspace)')
-  }
-  const path = args.path.trim()
-  if (path.length === 0) throw new Error('path must be a non-empty string')
-  const include = args.include?.trim()
-  if (include !== undefined && include.length === 0) throw new Error('include must be a non-empty string')
-  const lang = args.lang?.trim()
-  if (lang !== undefined && lang.length === 0) throw new Error('lang must be a non-empty string')
-  const strictness = args.strictness
-  if (strictness !== undefined && !(AST_STRICTNESSES as readonly string[]).includes(strictness)) {
-    throw new Error(`strictness must be one of ${AST_STRICTNESSES.join(', ')}`)
-  }
-  return { pat: args.pat, rewrite: args.rewrite, path, include, lang, strictness, apply: args.apply ?? false }
+  const options = scope(args, 'ast_edit')
+  return { pat: args.pat, rewrite: args.rewrite, ...options, apply: args.apply ?? false }
 }
 
 /** One proposed or applied file rewrite. */
@@ -122,7 +74,11 @@ export interface AstEditFileValue {
 /** Model-facing `ast_edit` result value. */
 export interface AstEditResultValue {
   files: AstEditFileValue[]
-  /** Total replacements across all files. */
+  /** Number of omitted matching files when a preview hits its display cap. */
+  omittedFiles?: number
+  /** No-op matches included in total; the renderer never calls them writes. */
+  unchangedMatches?: number
+  /** Total matched hunks in the returned files. */
   total: number
   /** True when apply mode actually rewrote files. */
   applied: boolean
@@ -159,51 +115,95 @@ export class MutationPolicy {
    * @returns the mapped (or unchanged) error.
    */
   mapError(error: unknown, policy: SandboxExecutionPolicy | undefined): unknown {
-    if (!(error instanceof FsError) || error.code !== 'FS_SANDBOX_DENIED') return error
-    const mode = (policy as SandboxExecutionPolicy).mode
-    return new FsError(sandboxDenialMarker(mode), 'FS_SANDBOX_DENIED', { cause: error })
+    if (!(error instanceof FsError) || error.code !== 'FS_SANDBOX_DENIED' || !policy) return error
+    return new FsError(sandboxDenialMarker(policy.mode), 'FS_SANDBOX_DENIED', { cause: error })
   }
 }
 
-/** Reconstruct a file's new text by applying rewrite hunks in descending byte-offset order. */
+/** Ranges are bytes into the immutable engine input, not offsets into an already edited string. */
 interface RewriteHunk {
   replacement: string
   byteStart: number
   byteEnd: number
+  matchStart: number
+  matchEnd: number
+  text: string
 }
 
-function applyRewrites(content: string, hunks: readonly RewriteHunk[], path: string): string {
-  const ordered = [...hunks].sort((a, b) => b.byteStart - a.byteStart)
-  let result = content
-  for (const hunk of ordered) {
-    const startIndex = byteOffsetToIndex(result, hunk.byteStart)
-    const endIndex = byteOffsetToIndex(result, hunk.byteEnd)
-    if (startIndex === undefined || endIndex === undefined) {
-      throw new AstError(`rewrite for ${path} referenced a byte range outside the file; aborting apply`, 'AST_FAILED')
-    }
-    // Descending order means earlier splice positions are still valid after later splices.
-    result = result.slice(0, startIndex) + hunk.replacement + result.slice(endIndex)
-  }
-  return result
-}
-
-/** Preview one side of a hunk to the byte cap, preserving UTF-8 boundaries and marking the cut. */
-function previewHunkSide(text: string, maxBytes: number): string | null {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+function previewHunkSide(text: string, maxBytes: number): string {
+  if (text.length <= maxBytes && Buffer.byteLength(text, 'utf8') <= maxBytes) return text
   const marker = ' … (truncated)'
-  let result = text
-  let byteLength = Buffer.byteLength(text, 'utf8')
-  while (byteLength + Buffer.byteLength(marker, 'utf8') > maxBytes && result.length > 0) {
-    byteLength -= Buffer.byteLength(result[result.length - 1] ?? '', 'utf8')
-    result = result.slice(0, -1)
-  }
-  return `${result}${marker}`
+  const markerBytes = Buffer.byteLength(marker)
+  if (maxBytes < markerBytes) return utf8Prefix(marker, maxBytes)
+  return utf8Prefix(text, maxBytes - markerBytes) + marker
 }
 
-/** Build the before/after preview pair for one file from the reconstructed hunks. */
-function hunkPreview(before: string, after: string, maxBytes: number): { before: string | null; after: string | null } {
-  if (before === after) return { before: null, after: null }
-  return { before: previewHunkSide(before, maxBytes), after: previewHunkSide(after, maxBytes) }
+/** Reject ambiguous spans throughout an apply batch before changing the first file. */
+function validateRanges(hunks: RewriteHunk[], path: string): void {
+  let kept = 0
+  hunks.sort((a, b) => a.byteStart - b.byteStart)
+  for (const hunk of hunks) {
+    const { byteStart, byteEnd, matchStart, matchEnd } = hunk
+    const prev = hunks[kept - 1]
+    // Overlapping input roots can make the CLI emit the exact same change twice.
+    if (prev && prev.byteStart === byteStart && prev.byteEnd === byteEnd
+      && prev.matchStart === matchStart && prev.matchEnd === matchEnd
+      && prev.text === hunk.text && prev.replacement === hunk.replacement) continue
+    if (![byteStart, byteEnd, matchStart, matchEnd].every(Number.isSafeInteger)
+      || matchStart < 0 || byteStart < matchStart || byteEnd < byteStart || byteEnd > matchEnd) {
+      throw new AstError(`invalid or unverifiable rewrite range for ${path}`, 'AST_FAILED')
+    }
+    if (prev && byteStart < prev.byteEnd) {
+      throw new AstError(`overlapping rewrites in ${path}; narrow the pattern to disjoint matches`, 'AST_USAGE_ERROR')
+    }
+    hunks[kept++] = hunk
+  }
+  hunks.length = kept
+}
+
+/** Validate engine spans against the host's text and build a new file in one forward pass.
+ * Preview validates identical spans but materializes only the first changed hunk. */
+function planFile(source: Buffer, hunks: RewriteHunk[], path: string, apply: boolean, maxBytes: number) {
+  const parts: Buffer[] = []
+  let cursor = 0
+  let unchanged = 0
+  let before: string | null = null
+  let after: string | null = null
+  for (const { byteStart, byteEnd, matchStart, matchEnd, text, replacement } of hunks) {
+    if (matchEnd > source.length || source.toString('utf8', matchStart, matchEnd) !== text) {
+      throw new AstError(`matched text changed in ${path}; rerun the search before applying`, 'AST_FILE_CHANGED')
+    }
+    if (((source[byteStart] ?? 0) & 0xc0) === 0x80 || ((source[byteEnd] ?? 0) & 0xc0) === 0x80) {
+      throw new AstError(`rewrite splits a UTF-8 character in ${path}`, 'AST_FAILED')
+    }
+    const original = byteStart === matchStart && byteEnd === matchEnd ? text : source.toString('utf8', byteStart, byteEnd)
+    if (original === replacement) {
+      unchanged++
+      continue
+    }
+    if (before === null) {
+      before = previewHunkSide(original, maxBytes)
+      after = previewHunkSide(replacement, maxBytes)
+    }
+    if (apply) parts.push(source.subarray(cursor, byteStart), Buffer.from(replacement))
+    cursor = byteEnd
+  }
+  return { before, after, unchanged, content: apply && before !== null
+    ? Buffer.concat([...parts, source.subarray(cursor)]).toString('utf8') : undefined }
+}
+
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf])
+/** rc.2 local readText validates UTF-8 and strips its leading BOM. Restore it for native byte
+ * offsets and writeback only when the backend confirms the original bytes. */
+async function readSource(ctx: Context, target: FsTarget, info: FsInfo, signal: AbortSignal): Promise<Buffer> {
+  const text = Buffer.from(await ctx.fs.readText(target, signal))
+  if (info.size === text.length) return text
+  if (info.size === undefined || info.size === text.length + UTF8_BOM.length) {
+    const head = await ctx.fs.readByteRange(target, { offset: 0, length: UTF8_BOM.length }, signal)
+    if (UTF8_BOM.equals(head) && (info.size !== undefined || !text.subarray(0, 3).equals(UTF8_BOM))) return Buffer.concat([UTF8_BOM, text])
+    if (info.size === undefined) return text
+  }
+  throw new AstError(`byte length changed while reading ${target.displayPath}; rerun the search`, 'AST_FILE_CHANGED')
 }
 
 /**
@@ -218,7 +218,7 @@ export function applyAstEditTool(ctx: Context, caps: AstEditToolCaps, policy: Mu
     order: 106,
     text:
       'Use ast_edit for STRUCTURAL rewrite: replace every node matching an AST pattern with a template that can reference captured metavars ($NAME). '
-      + 'It always PREVIEWS first (apply defaults to false) so you can verify the hunks; pass apply: true to actually write the files. '
+      + 'It previews by default; explicit apply: true rescans and writes immediately. Multi-file writes are not a transaction. '
       + 'Always pass an explicit path (a file or directory, several separated by ";") — the tool refuses to run without one instead of falling back to the whole session workspace. '
       + 'Rewrites are 1:1 structural substitutions: a capture cannot expand into sibling nodes unless the grammar permits it at that position.',
   })
@@ -227,42 +227,30 @@ export function applyAstEditTool(ctx: Context, caps: AstEditToolCaps, policy: Mu
     name: 'ast_edit',
     description: 'Structurally rewrite source files by AST pattern. An explicit path is required: a missing or misspelled scope argument errors instead of silently widening to the whole session workspace. '
       + 'By default it PREVIEWS the proposed hunks without writing anything; set apply: true to write the files. '
-      + 'Supports ast-grep pattern syntax: `$NAME` captures one node referenced in the rewrite as `$NAME`. Every matched node is rewritten; there is no interactive selection.',
+      + 'Supports ast-grep pattern syntax: `$NAME` captures one node referenced in the rewrite as `$NAME`. Overlapping replacements are rejected. Multi-file writes are not a transaction.',
     parameters: {
-      pat: { type: 'string', required: true, description: 'AST pattern to match, in ast-grep syntax. Must be non-empty.' },
+      pat: pattern(),
       rewrite: { type: 'string', required: true, description: 'Replacement template. Captured metavariables from pat substitute here (e.g. `$NAME`). Empty rewrite deletes the matched node.' },
       path: { type: 'string', required: true, description: 'File or directory to rewrite (or several roots separated by ";"). Required: the tool errors when missing rather than falling back to the whole session workspace; a relative path resolves against the session workspace.' },
-      include: { type: 'string', description: 'One glob filter for which files to rewrite (e.g. "*.ts", "*.{js,jsx}"). Not a list; negation is not supported.' },
-      lang: { type: 'string', description: 'Force the language for pattern + targets (e.g. "Python", "Rust", "TypeScript"). Normally inferred from file extensions.' },
-      strictness: { type: 'string', enum: [...AST_STRICTNESSES], description: 'How strictly the pattern node kinds must match. "smart" is the default; "ast" ignores comments and trivia.' },
+      ...filters('rewrite'),
       apply: { type: 'boolean', description: 'true to write the rewrites to disk; false (default) previews only.' },
     },
     timeoutMs: caps.timeoutMs,
     output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          files: {
-            type: 'array',
-            required: true,
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string', required: true },
-                replacements: { type: 'integer', required: true },
-                before: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
-                after: { oneOf: [{ type: 'string' }, { type: 'null' }], required: true },
-                applied: { type: 'boolean', required: true },
-              },
-            },
-          },
-          total: { type: 'integer', required: true },
-          targets: { type: 'array', required: true, items: { type: 'string' } },
-          applied: { type: 'boolean', required: true },
-        },
-      },
+      schema: object({
+        files: list(object({
+          path: field('string'),
+          replacements: field('integer'),
+          before: nullableText(),
+          after: nullableText(),
+          applied: field('boolean'),
+        })),
+        omittedFiles: { type: 'integer' },
+        unchangedMatches: { type: 'integer' },
+        total: field('integer'),
+        targets: list({ type: 'string' }),
+        applied: field('boolean'),
+      }),
       render: (_args, value) => [{ type: 'text', text: formatAstEditOutput(value) }],
       presentationMeta: (_args, value) => ({
         files: value.files.map(({ path, before, after }) => ({ path, before, after })),
@@ -272,78 +260,79 @@ export function applyAstEditTool(ctx: Context, caps: AstEditToolCaps, policy: Mu
     },
     async execute(args: AstEditToolArgs, exec) {
       const input = parseAstEditArgs(args)
-      const run = await runAstGrep(ctx, exec, 'ast_edit', buildAstGrepArgv({ ...input, rewrite: input.rewrite }), caps.engine)
+      const run = await runAstGrep(ctx, exec, 'ast_edit', buildAstGrepArgv(input), caps.engine)
       // The resolved absolute scope this call targets: the engine ran with `workdir` as its cwd,
       // so a relative root resolves exactly as `toWorkspaceTarget` resolves match paths.
       const targets = splitRoots(input.path).map((root) => isAbsolute(root) ? root : join(run.workdir, root))
       if (run.noMatches) return { files: [], total: 0, applied: false, targets }
 
-      const records = parseAstMatches(run.stdout)
-      const files = new Map<string, { path: string; hunks: RewriteHunk[] }>()
-      for (const record of records) {
-        if (record.rewrite === undefined) continue
-        const target = toWorkspaceTarget(record.file, run.workdir)
-        let entry = files.get(target)
-        if (entry === undefined) {
-          entry = { path: target, hunks: [] }
-          files.set(target, entry)
+      const files = new Map<string, RewriteHunk[]>()
+      for (const record of parseToolMatches(run.stdout, 0)) {
+        if (record.rewrite === undefined || record.byteStart === undefined || record.byteEnd === undefined) {
+          throw new AstError('ast-grep emitted a match without its replacement or source range', 'AST_FAILED')
         }
-        entry.hunks.push(record.rewrite)
+        const target = toWorkspaceTarget(record.file, run.workdir)
+        const hunk = { ...record.rewrite, text: record.text, matchStart: record.byteStart, matchEnd: record.byteEnd }
+        const group = files.get(target)
+        if (group) group.push(hunk)
+        else files.set(target, [hunk])
       }
-      if (files.size === 0) return { files: [], total: 0, applied: false, targets }
 
+      const omittedFiles = Math.max(0, files.size - caps.maxFiles)
+      if (input.apply && omittedFiles > 0) {
+        throw new AstError(`matched ${files.size} files, above the limit of ${caps.maxFiles}; no files written. Narrow the path or include filter.`, 'AST_USAGE_ERROR')
+      }
+      if (input.apply) for (const [target, hunks] of files) validateRanges(hunks, target)
       const result: AstEditFileValue[] = []
       let total = 0
-      for (const [target, entry] of files) {
-        if (result.length >= caps.maxFiles) break
-        total += entry.hunks.length
-        const sandboxPolicy = policy.resolve(exec)
-        const targetObject = await resolveTarget(ctx, target, exec.signal)
-        const info = await statExisting(ctx, targetObject, exec)
-        if (info === undefined) {
-          throw new FsError(`cannot rewrite "${targetObject.displayPath}": not found`, 'FS_NOT_FOUND')
-        }
-        const before = await ctx.fs.readText(targetObject, exec.signal)
-        const after = applyRewrites(before, entry.hunks, targetObject.displayPath)
-        const preview = hunkPreview(before, after, caps.maxHunkBytes)
-        const fileValue: AstEditFileValue = {
-          path: targetObject.displayPath,
-          replacements: entry.hunks.length,
-          ...preview,
-          applied: false,
-        }
+      let unchangedMatches = 0
+      try {
+        for (const [target, hunks] of files) {
+          if (result.length >= caps.maxFiles) break
+          if (!input.apply) validateRanges(hunks, target)
+          total += hunks.length
+          const sandboxPolicy = policy.resolve(exec)
+          const targetObject = await ctx.fs.resolve(target, { signal: exec.signal })
+          const info = await ctx.fs.stat(targetObject, exec.signal)
+          if (info === undefined) {
+            throw new FsError(`cannot rewrite "${targetObject.displayPath}": not found`, 'FS_NOT_FOUND')
+          }
+          if (info.type !== 'file') throw new FsError(`cannot rewrite "${targetObject.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+          const source = await readSource(ctx, targetObject, info, exec.signal)
+          const { before, after, unchanged, content } = planFile(source, hunks, targetObject.displayPath, input.apply, caps.maxHunkBytes)
+          unchangedMatches += unchanged
+          const fileValue: AstEditFileValue = {
+            path: targetObject.displayPath,
+            replacements: hunks.length,
+            before, after,
+            applied: false,
+          }
 
-        if (input.apply) {
-          if (after === before) {
-            fileValue.applied = false
-          } else {
-            // Record the observation this tool's own read establishes, so the
-            // edit-intent waterfall has a version — the same contract the read
-            // tool satisfies before a normal edit. No prior `read` call needed.
+          if (content !== undefined) {
             ctx.emit('fs/observed', targetObject, { kind: 'present', version: info.version }, exec)
             const intent = await ctx.waterfall('fs/edit-intent', targetObject, exec, () => undefined)
-            let outcome
-            try {
-              outcome = await ctx.fs.writeText(
-                targetObject,
-                after,
-                intent === undefined
-                  ? { kind: 'replaceIfVersion', version: info.version }
-                  : { kind: 'replaceIfVersion', version: intent.version },
-                exec.signal,
-                sandboxPolicy,
-              )
-            } catch (error: unknown) {
-              throw policy.mapError(error, sandboxPolicy)
+            if (intent && intent.version !== info.version) {
+              throw new AstError(`file observation changed for ${targetObject.displayPath}; rerun the search`, 'AST_FILE_CHANGED')
             }
-            ctx.emit('fs/observed', targetObject, { kind: 'present', version: outcome.version }, exec)
+            const outcome = await ctx.fs.writeText(
+              targetObject, content, { kind: 'replaceIfVersion', version: info.version }, exec.signal, sandboxPolicy,
+            ).catch((error: unknown) => { throw policy.mapError(error, sandboxPolicy) })
             fileValue.applied = true
+            result.push(fileValue) // A later observation or another file can still fail.
+            ctx.emit('fs/observed', targetObject, { kind: 'present', version: outcome.version }, exec)
+            continue
           }
+          result.push(fileValue)
         }
-        result.push(fileValue)
+      } catch (error: unknown) {
+        const applied = result.filter(file => file.applied).map(file => file.path)
+        if (!applied.length) throw error
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new HarnessError(`${reason}. Already wrote: ${JSON.stringify(applied)}. Inspect these files before retrying.`,
+          error instanceof HarnessError ? error.code : 'AST_FAILED', { cause: error })
       }
 
-      return { files: result, total, applied: input.apply, targets }
+      return { files: result, total, applied: result.some(file => file.applied), targets, ...(omittedFiles ? { omittedFiles } : {}), ...(unchangedMatches ? { unchangedMatches } : {}) }
     },
     presentCall: presentAstEditCall,
     presentResult: presentAstEditResult,
@@ -358,9 +347,7 @@ export function applyAstEditTool(ctx: Context, caps: AstEditToolCaps, policy: Mu
  * @returns the generic search call view.
  */
 export function presentAstEditCall(args: AstEditToolArgs): GenericCallView {
-  const roots = args.path === undefined
-    ? []
-    : args.path.split(';').filter(part => part.length > 0).map(part => ({ path: part }))
+  const roots = splitRoots(args.path).map(path => ({ path }))
   return {
     card: 'generic',
     kind: 'search',
@@ -393,37 +380,21 @@ export function presentAstEditResult(_args: AstEditToolArgs, result: ToolResult)
 /** Format the model-facing `ast_edit` output: a header and per-file rows with hunks in preview. */
 function formatAstEditOutput(value: AstEditResultValue): string {
   const scope = value.targets.length > 0 ? ` (targets: ${value.targets.join('; ')})` : ''
+  const omitted = value.omittedFiles ? `; ${value.omittedFiles} file(s) omitted. Narrow the scope before applying.` : ''
+  if (value.files.length && value.files.every(file => file.before === null && file.after === null)) {
+    return `Unchanged: ${value.total} matching hunk(s), no writes${scope}${omitted}`
+  }
+  const effective = value.total - (value.unchangedMatches ?? 0)
+  const writtenFiles = value.files.filter(file => file.applied).length
   const header = (value.applied
-    ? `Applied ${value.total} replacement${value.total === 1 ? '' : 's'} across ${value.files.length} file${value.files.length === 1 ? '' : 's'}`
+    ? `Applied ${effective} replacement${effective === 1 ? '' : 's'} across ${writtenFiles} file${writtenFiles === 1 ? '' : 's'}`
     : `Preview: ${value.total} replacement${value.total === 1 ? '' : 's'} across ${value.files.length} file${value.files.length === 1 ? '' : 's'}`) + scope
   if (value.files.length === 0) return value.applied ? `${header}. No matches.` : `${header}. No engine matches.`
   const sections = value.files.map((file) => {
-    const state = file.applied ? 'rewrote' : file.replacements > 0 ? 'proposes' : 'leaves unchanged'
-    const base = ` ${file.path}: ${file.replacements} replacement${file.replacements === 1 ? '' : 's'} ${state}`
+    const state = file.applied ? 'rewrote' : file.before === null ? 'leaves unchanged' : 'proposes'
+    const base = ` ${file.path}: ${file.replacements} match${file.replacements === 1 ? '' : 'es'} (${state})`
     if (value.applied || file.before === null || file.after === null) return base
     return `${base}\n  before: ${file.before}\n  after:  ${file.after}`
   })
-  return `${header}\n${sections.join('\n')}`
-}
-
-async function resolveTarget(ctx: Context, path: string, signal: AbortSignal): Promise<FsTarget> {
-  return ctx.fs.resolve(path, { signal })
-}
-
-interface StatExecContext {
-  signal: AbortSignal
-  agent?: { session: object } | undefined
-}
-
-async function statExisting(
-  ctx: Context,
-  target: FsTarget,
-  exec: StatExecContext,
-): Promise<FsInfo | undefined> {
-  const info = await ctx.fs.stat(target, exec.signal)
-  if (info === undefined) return undefined
-  if (info.type !== 'file') {
-    throw new FsError(`cannot rewrite "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
-  }
-  return info
+  return `${header}${omitted}\n${sections.join('\n')}`
 }

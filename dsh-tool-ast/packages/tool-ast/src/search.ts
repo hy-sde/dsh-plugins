@@ -13,13 +13,40 @@ import type { GenericCallView, SearchResultView, ToolResult } from '@deepseek-ai
 import {
   AstError,
   AST_RAW_OUTPUT_MAX_BYTES,
-  AST_STRICTNESSES,
   buildAstGrepArgv,
-  parseAstMatches,
+  parseToolMatches,
   runAstGrep,
+  splitRoots,
   toWorkspaceTarget,
 } from './core.ts'
-import type { AstStrictness } from './core.ts'
+import { pattern, scope, filters, object, list, field } from './contract.ts'
+import type { SearchArgs as AstGrepToolArgs } from './contract.ts'
+import { normalize } from 'node:path'
+import type { AstMatchRecord } from './core.ts'
+import { utf8Prefix } from './utf8-preview.ts'
+
+// Distinct paths may visit one source twice. Never equate symlink/case aliases or records
+// without exact offsets. Keep a reference, not a second serialization of every potentially large match.
+function duplicateForMultiRoot(workdir: string) {
+  const seen = new Map<string, AstMatchRecord[]>()
+  return (record: AstMatchRecord): boolean => {
+    if (record.byteStart === undefined || record.byteEnd === undefined) return false
+    const path = normalize(toWorkspaceTarget(record.file, workdir))
+    const key = `${path}\0${record.byteStart}:${record.byteEnd}`
+    const prior = seen.get(key)
+    if (!prior) {
+      seen.set(key, [record])
+      return false
+    }
+    const same = prior.some(other =>
+      other.startLine === record.startLine && other.startColumn === record.startColumn
+      && other.language === record.language && other.text === record.text && other.lines === record.lines
+      && other.captures?.size === record.captures?.size
+      && (other.captures === undefined || [...other.captures].every(([k, v]) => record.captures?.get(k) === v)))
+    if (!same) prior.push(record)
+    return same
+  }
+}
 
 /** Default cap on flat matches retained inline by one `ast_grep` call. */
 export const AST_GREP_MAX_MATCHES = 100
@@ -36,53 +63,11 @@ export interface AstGrepToolCaps {
   timeoutMs: number
 }
 
-/** Validated `ast_grep` arguments after defaulting. */
-export interface AstGrepInput {
-  pat: string
-  path: string | undefined
-  include: string | undefined
-  lang: string | undefined
-  strictness: AstStrictness | undefined
-}
-
-/** The schema-typed raw arguments. */
-interface AstGrepToolArgs {
-  pat: string
-  path?: string
-  include?: string
-  lang?: string
-  strictness?: AstStrictness
-}
-
-/** The argument names `ast_grep` accepts; anything else is a rejected typo (the parameter root is
- * an open object by design, so a misspelled key would otherwise arrive here untouched). */
-const AST_GREP_ARG_KEYS: ReadonlySet<string> = new Set(['pat', 'path', 'include', 'lang', 'strictness'])
-
-/**
- * Validate value constraints the schema DSL can't express: reject unknown argument keys (e.g. an
- * array-shaped `paths`), require a non-blank `pat`, and when given non-blank
- * `path`/`include`/`lang` and a known strictness.
- * @param args - the schema-validated raw tool arguments (possibly carrying unknown keys).
- * @returns the validated input with optionals defaulted to `undefined`.
- */
+/** Checked arguments, with optional keys present even when their value is undefined. */
+export interface AstGrepInput extends ReturnType<typeof scope> { pat: string }
 export function parseAstGrepArgs(args: AstGrepToolArgs): AstGrepInput {
-  for (const key of Object.keys(args)) {
-    if (!AST_GREP_ARG_KEYS.has(key)) {
-      throw new Error(`unknown argument "${key}" — ast_grep accepts: ${[...AST_GREP_ARG_KEYS].join(', ')}`)
-    }
-  }
-  if (args.pat.trim().length === 0) throw new Error('pat must be a non-empty string')
-  const path = args.path?.trim()
-  if (path !== undefined && path.length === 0) throw new Error('path must be a non-empty string')
-  const include = args.include?.trim()
-  if (include !== undefined && include.length === 0) throw new Error('include must be a non-empty string')
-  const lang = args.lang?.trim()
-  if (lang !== undefined && lang.length === 0) throw new Error('lang must be a non-empty string')
-  const strictness = args.strictness
-  if (strictness !== undefined && !(AST_STRICTNESSES as readonly string[]).includes(strictness)) {
-    throw new Error(`strictness must be one of ${AST_STRICTNESSES.join(', ')}`)
-  }
-  return { pat: args.pat, path, include, lang, strictness }
+  const options = scope(args, 'ast_grep')
+  return { pat: args.pat, ...options }
 }
 
 /** One rendered match with its previewed node text and captures. */
@@ -111,17 +96,8 @@ export interface AstGrepResultValue {
 
 /** Preview one node's text to the cap, preserving UTF-8 boundaries and marking the cut. */
 function previewText(text: string, maxNodeBytes: number, truncatedMarker: string): string {
-  if (Buffer.byteLength(text, 'utf8') <= maxNodeBytes) return text
-  // Truncate by iterating code points so we never split a surrogate pair, approximating the
-  // byte cap conservatively (a multi-byte code point may push slightly under the cap).
-  let result = text
-  let byteLength = Buffer.byteLength(text, 'utf8')
-  while (byteLength > maxNodeBytes && result.length > 0) {
-    const last = result.length - 1
-    byteLength -= Buffer.byteLength(result[last] ?? '', 'utf8')
-    result = result.slice(0, last)
-  }
-  return `${result}${truncatedMarker}`
+  const prefix = utf8Prefix(text, maxNodeBytes)
+  return prefix.length === text.length ? text : prefix + truncatedMarker
 }
 
 /**
@@ -131,14 +107,8 @@ function previewText(text: string, maxNodeBytes: number, truncatedMarker: string
  * @returns the grouped, line-oriented match body.
  */
 export function formatAstGrepMatches(matches: readonly AstGrepMatchValue[], truncatedMarker: string): string {
-  const byFile = new Map<string, AstGrepMatchValue[]>()
-  for (const match of matches) {
-    const group = byFile.get(match.path)
-    if (group !== undefined) group.push(match)
-    else byFile.set(match.path, [match])
-  }
   const sections: string[] = []
-  for (const [path, group] of byFile) {
+  for (const [path, group] of Map.groupBy(matches, row => row.path)) {
     const rows = group.map((match) => {
       const captures = match.captures === undefined || match.captures.length === 0
         ? ''
@@ -182,18 +152,17 @@ export interface AstGrepMeta {
  * @returns a meta-sized match list (a suffix may be dropped) and the unchanged total.
  */
 export function astGrepMeta(value: AstGrepResultValue, maxBytes: number): { matches: AstGrepMatchValue[]; total: number } {
-  const meta = { matches: value.matches, total: value.total } satisfies { matches: AstGrepMatchValue[]; total: number }
-  const bytes = Buffer.byteLength(JSON.stringify(meta), 'utf8')
-  if (bytes <= maxBytes) return meta
-  let matches = value.matches
-  let trimmed = { matches, total: value.total } satisfies { matches: AstGrepMatchValue[]; total: number }
-  // Drop whole matches from the end until the meta fits; keeps the search card honest about scope.
-  while (matches.length > 0) {
-    matches = matches.slice(0, -1)
-    trimmed = { matches, total: value.total }
-    if (Buffer.byteLength(JSON.stringify(trimmed), 'utf8') <= maxBytes) return trimmed
+  // In a JSON array, an element contributes its own UTF-8 JSON bytes plus one comma
+  // after the first element. Count only the retained prefix; do not reserialize suffixes.
+  const { matches, total } = value
+  let used = Buffer.byteLength(JSON.stringify({ matches: [], total }), 'utf8')
+  let kept = 0
+  for (const match of matches) {
+    used += Buffer.byteLength(JSON.stringify(match), 'utf8') + (kept === 0 ? 0 : 1)
+    if (used > maxBytes) break
+    kept += 1
   }
-  return { matches: [], total: value.total }
+  return { matches: kept === matches.length ? matches : matches.slice(0, kept), total }
 }
 
 /**
@@ -206,7 +175,7 @@ export function presentAstGrepCall(args: AstGrepToolArgs): GenericCallView {
     card: 'generic',
     kind: 'search',
     title: `ast_grep ${args.pat}${args.path !== undefined ? ` in ${args.path}` : ''}`,
-    locations: args.path !== undefined ? args.path.split(';').filter(part => part.length > 0).map(part => ({ path: part })) : [],
+    locations: splitRoots(args.path).map(path => ({ path })),
   }
 }
 
@@ -220,19 +189,15 @@ export function presentAstGrepResult(_args: AstGrepToolArgs, result: ToolResult)
   if (result.isError) return undefined
   const parsed = result.meta as AstGrepMeta | undefined
   if (parsed === undefined || !Array.isArray(parsed.matches) || typeof parsed.total !== 'number') return undefined
-  const byFile = new Map<string, { lineNumber: number; line: string }[]>()
-  for (const match of parsed.matches) {
-    const group = byFile.get(match.path)
-    const row = { lineNumber: match.lineNumber, line: match.text }
-    if (group !== undefined) group.push(row)
-    else byFile.set(match.path, [row])
-  }
+  const byFile = Map.groupBy(parsed.matches, row => row.path)
   return {
     card: 'search',
     shape: 'matches',
     truncated: parsed.matches.length < parsed.total,
     total: parsed.total,
-    files: [...byFile.entries()].map(([path, matches]) => ({ path, matches })),
+    files: Array.from(byFile, ([path, rows]) => ({
+      path, matches: rows.map(({ lineNumber, text }) => ({ lineNumber, line: text })),
+    })),
   }
 }
 
@@ -255,47 +220,23 @@ export function applyAstGrepTool(ctx: Context, caps: AstGrepToolCaps): void {
       + `Returns the first ${caps.maxMatches} matches inline; a capped result reports the total. `
       + 'Supports ast-grep pattern syntax: `$NAME` captures one node, `$_` matches any single node, `$$$NAME` captures zero+ nodes. Use read on a matched file for surrounding context.',
     parameters: {
-      pat: { type: 'string', required: true, description: 'AST pattern to match, in ast-grep syntax. Must be non-empty.' },
+      pat: pattern(),
       path: { type: 'string', description: 'File or directory to search (or several roots separated by ";"). Defaults to the session workspace; a relative path resolves against it.' },
-      include: { type: 'string', description: 'One glob filter for which files to search (e.g. "*.ts", "*.{js,jsx}"). Not a list; negation is not supported.' },
-      lang: { type: 'string', description: 'Force the language for pattern + targets (e.g. "Python", "Rust", "TypeScript"). Normally inferred from file extensions.' },
-      strictness: { type: 'string', enum: [...AST_STRICTNESSES], description: 'How strictly the pattern node kinds must match. "smart" is the default; "ast" ignores comments and trivia; "signature" matches node kinds without text.' },
+      ...filters('search'),
     },
     timeoutMs: caps.timeoutMs,
     output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          matches: {
-            type: 'array',
-            required: true,
-            items: {
-              type: 'object',
-              additionalProperties: false,
-              properties: {
-                path: { type: 'string', required: true },
-                lineNumber: { type: 'integer', required: true },
-                columnNumber: { type: 'integer', required: true },
-                text: { type: 'string', required: true },
-                captures: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    additionalProperties: false,
-                    properties: {
-                      name: { type: 'string', required: true },
-                      value: { type: 'string', required: true },
-                    },
-                  },
-                },
-              },
-            },
-          },
-          total: { type: 'integer', required: true },
-          truncated: { type: 'boolean', required: true },
-        },
-      },
+      schema: object({
+        matches: list(object({
+          path: field('string'),
+          lineNumber: field('integer'),
+          columnNumber: field('integer'),
+          text: field('string'),
+          captures: { type: 'array', items: object({ name: field('string'), value: field('string') }) },
+        })),
+        total: field('integer'),
+        truncated: field('boolean'),
+      }),
       render: (_args, value) => [{
         type: 'text',
         text: formatAstGrepOutput(value.matches, value.total, ' (truncated)'),
@@ -308,8 +249,11 @@ export function applyAstGrepTool(ctx: Context, caps: AstGrepToolCaps): void {
       if (run.noMatches) return { matches: [], total: 0, truncated: false }
 
       const retained: AstGrepMatchValue[] = []
+      const duplicate = input.path?.includes(';') && splitRoots(input.path).length > 1
+        ? duplicateForMultiRoot(run.workdir) : undefined
       let total = 0
-      for (const record of parseAstMatches(run.stdout)) {
+      for (const record of parseToolMatches(run.stdout, duplicate ? Infinity : caps.maxMatches)) {
+        if (duplicate?.(record)) continue
         total += 1
         if (retained.length >= caps.maxMatches) continue
         const text = previewText(record.text, caps.maxNodeBytes, ' (truncated)')
